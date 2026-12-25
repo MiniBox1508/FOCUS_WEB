@@ -7,10 +7,17 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import TimerPage from "@/app/timer/page";
+import { Navbar } from "@/components/Navbar";
+import { SoundProvider } from "@/components/SoundProvider";
+import * as soundModule from "@/lib/sound";
 import {
   PENDING_INTERRUPT_STORAGE_KEY,
   type PendingInterruptRecord,
 } from "@/hooks/useTimerSession";
+
+vi.mock("next/navigation", () => ({
+  usePathname: () => "/timer",
+}));
 
 function createJsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -432,5 +439,136 @@ describe("TimerPage", () => {
     expect(statusNotice).toHaveTextContent("Tập trung: 100%");
     expect(statusNotice).toHaveTextContent("Thư giãn: 30%");
     expect(screen.getByRole("button", { name: "Bắt đầu" })).toBeEnabled();
+  });
+
+  it("phát đúng âm thanh khi bắt đầu, chuyển giai đoạn, hoàn thành và kết thúc sớm", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-25T10:00:00.000Z"));
+    mockSessionFetch("sess-sound");
+
+    const startSpy = vi
+      .spyOn(soundModule, "playSessionStartSound")
+      .mockImplementation(() => {});
+    const transitionSpy = vi
+      .spyOn(soundModule, "playPhaseTransitionSound")
+      .mockImplementation(() => {});
+    const endSpy = vi
+      .spyOn(soundModule, "playSessionEndSound")
+      .mockImplementation(() => {});
+
+    render(<TimerPage />);
+
+    // Phiên 1: BOTH (25p focus, 5p relax) -> tua qua focus (transition) -> hoàn thành
+    fireEvent.click(screen.getByRole("button", { name: "Bắt đầu" }));
+    await flushMicrotasks();
+    expect(startSpy).toHaveBeenCalledTimes(1);
+
+    const stepInput = screen.getByLabelText("Bước nhảy (phút)");
+    fireEvent.change(stepInput, { target: { value: "25" } });
+    fireEvent.click(screen.getByRole("button", { name: "Tua nhanh (+25 phút)" }));
+    await flushMicrotasks();
+    expect(transitionSpy).toHaveBeenCalledTimes(1);
+
+    // Tua hết 5p thư giãn -> hoàn thành
+    fireEvent.change(stepInput, { target: { value: "5" } });
+    fireEvent.click(screen.getByRole("button", { name: "Tua nhanh (+5 phút)" }));
+    await flushMicrotasks();
+    expect(endSpy).toHaveBeenCalledTimes(1);
+    expect(endSpy).toHaveBeenLastCalledWith("completed");
+
+    // Phiên 2: tự động chuyển pha theo đồng hồ thật (advanceTimersByTime) rồi kết thúc sớm
+    fireEvent.click(screen.getByRole("button", { name: "Bắt đầu" }));
+    await flushMicrotasks();
+    expect(startSpy).toHaveBeenCalledTimes(2);
+
+    act(() => {
+      vi.advanceTimersByTime(25 * 60 * 1000);
+    });
+    expect(transitionSpy).toHaveBeenCalledTimes(2);
+
+    fireEvent.click(screen.getByRole("button", { name: "Kết thúc sớm" }));
+    await flushMicrotasks();
+    expect(endSpy).toHaveBeenCalledTimes(2);
+    expect(endSpy).toHaveBeenLastCalledWith("early");
+  });
+
+  it("không phát âm thanh khi khôi phục phiên bị gián đoạn từ localStorage", async () => {
+    mockSessionFetch("sess-prev");
+    const startSpy = vi
+      .spyOn(soundModule, "playSessionStartSound")
+      .mockImplementation(() => {});
+    const transitionSpy = vi
+      .spyOn(soundModule, "playPhaseTransitionSound")
+      .mockImplementation(() => {});
+    const endSpy = vi
+      .spyOn(soundModule, "playSessionEndSound")
+      .mockImplementation(() => {});
+
+    const pendingRecord: PendingInterruptRecord = {
+      sessionId: "sess-prev",
+      mode: "FOCUS_ONLY",
+      focusDurationSec: 1500,
+      focusElapsedSec: 600,
+      relaxDurationSec: 0,
+      relaxElapsedSec: 0,
+      status: "INCOMPLETE",
+      focusStatus: "INCOMPLETE",
+      focusProgressPct: 40,
+      relaxStatus: "NOT_APPLICABLE",
+      relaxProgressPct: 0,
+      endedAt: "2026-12-25T10:10:00.000Z",
+      beaconSent: false,
+    };
+    window.localStorage.setItem(
+      PENDING_INTERRUPT_STORAGE_KEY,
+      JSON.stringify(pendingRecord),
+    );
+
+    render(<TimerPage />);
+    await flushMicrotasks();
+
+    expect(startSpy).not.toHaveBeenCalled();
+    expect(transitionSpy).not.toHaveBeenCalled();
+    expect(endSpy).not.toHaveBeenCalled();
+  });
+
+  it("không phát âm thanh khi đã tắt tiếng qua Navbar", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-25T10:00:00.000Z"));
+    mockSessionFetch("sess-muted");
+
+    const startSpy = vi
+      .spyOn(soundModule, "playSessionStartSound")
+      .mockImplementation(() => {});
+    const transitionSpy = vi
+      .spyOn(soundModule, "playPhaseTransitionSound")
+      .mockImplementation(() => {});
+    const endSpy = vi
+      .spyOn(soundModule, "playSessionEndSound")
+      .mockImplementation(() => {});
+
+    render(
+      <SoundProvider>
+        <Navbar />
+        <TimerPage />
+      </SoundProvider>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Tắt âm thanh" }));
+
+    fireEvent.click(screen.getByRole("button", { name: "Bắt đầu" }));
+    await flushMicrotasks();
+
+    const stepInput = screen.getByLabelText("Bước nhảy (phút)");
+    fireEvent.change(stepInput, { target: { value: "25" } });
+    fireEvent.click(screen.getByRole("button", { name: "Tua nhanh (+25 phút)" }));
+    await flushMicrotasks();
+
+    fireEvent.click(screen.getByRole("button", { name: "Kết thúc sớm" }));
+    await flushMicrotasks();
+
+    expect(startSpy).not.toHaveBeenCalled();
+    expect(transitionSpy).not.toHaveBeenCalled();
+    expect(endSpy).not.toHaveBeenCalled();
   });
 });

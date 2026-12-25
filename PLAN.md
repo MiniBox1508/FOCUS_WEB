@@ -4,6 +4,7 @@
 - **Framework**: Next.js (App Router) + TypeScript + Tailwind CSS
 - **Database & ORM**: Prisma ORM + PostgreSQL (Local PostgreSQL 16 cho phát triển, Render Managed PostgreSQL cho production qua `DATABASE_URL`)
 - **UI & Biểu đồ**: `lucide-react` (biểu tượng), `recharts` (biểu đồ thống kê), HTML5 Canvas / SVG (hiệu ứng 2 vòng quay)
+- **Âm thanh (Audio)**: Web Audio API thuần (tự tổng hợp âm thanh bằng `AudioContext`, `OscillatorNode`, `GainNode`, zero-dependency, không cần file âm thanh ngoài)
 - **Validation**: `zod` (kiểm tra dữ liệu đầu vào cho API Routes)
 - **Kiểm thử (Testing)**: Vitest + React Testing Library + `@testing-library/user-event` + `jsdom` (Unit tests cho core logic, API handler tests, Component tests)
 - **Triển khai & Quản lý mã nguồn**: Git + Render (`render.yaml` Blueprint gồm 1 Web Service + 1 Render PostgreSQL)
@@ -20,6 +21,7 @@
 - [x] **Phần 6**: Trang 3 – Thống kê phiên theo Ngày / Tuần / Tháng / Năm (`/stats`) + Tests
 - [x] **Phần 7**: Tích hợp tổng thể, Kiểm thử toàn dự án, Cấu hình Git & Render Deploy (`render.yaml`)
 - [x] **Phần 8**: Nâng cấp cơ chế Random vòng quay sang CSPRNG Unbiased (`crypto.getRandomValues` + Rejection Sampling) & Nhân bản đều tối thiểu 6 thành phần + Tests
+- [x] **Phần 9**: Hệ thống âm thanh thông báo & hiệu ứng (Web Audio API thuần) cho Phiên tập trung, 2 Vòng quay & Nút Tắt/Mở âm thanh + Tests
 
 ---
 
@@ -213,3 +215,39 @@
   - Cập nhật `src/components/wheel/__tests__/WheelPage.test.tsx`: thay mock `Math.random` bằng mock `globalThis.crypto.getRandomValues` (2 lần gọi/lượt quay), xác minh đúng số lát cắt nhân bản khi mặc định, thêm mới và xoá tuỳ chọn (2 mục → 3 mỗi mục, 3 mục → 2 mỗi mục, 1 mục → 6 lát).
 
 > ✅ Kết quả kiểm thử Phần 8: `npm run typecheck` (passed), `npm test` (13/13 files, 58/58 passed — bao gồm 10/10 trong `wheel.test.ts` và 4/4 trong `WheelPage.test.tsx`, không có cảnh báo duplicate React key), `npm run build` (passed — Next.js 15.5.31, route `/wheel` 7.15 kB, First Load JS 110 kB).
+
+---
+
+### [x] Phần 9: Hệ thống âm thanh (Web Audio API thuần) & Tính năng Tắt/Mở âm thanh
+**Mục tiêu**: Bổ sung âm thanh tổng hợp thuần bằng **Web Audio API** (zero-dependency, không cần file `.mp3`/`.wav`) cho các sự kiện bắt đầu/kết thúc phiên (`/timer`), quay & công bố kết quả của cả 2 vòng quay (`/wheel`), kèm nút **Tắt/Mở âm thanh** toàn ứng dụng lưu bền vững qua `localStorage`.
+
+- [x] Xây dựng module âm thanh thuần Web Audio API (`src/lib/sound.ts`):
+  - Khởi tạo lười `AudioContext` (hỗ trợ `AudioContext` / `webkitAudioContext`), tự `resume()` theo chính sách Autoplay của trình duyệt và fallback an toàn (no-op) khi môi trường không hỗ trợ Web Audio API.
+  - Tổng hợp âm thanh bằng `OscillatorNode` + `GainNode` (kèm envelope ADSR mượt):
+    - `playSessionStartSound()`: Âm chuông lên tông nhẹ (2 nốt chime) khi bắt đầu phiên.
+    - `playPhaseTransitionSound()`: Âm chuông dịu khi tự động chuyển giai đoạn `Tập trung` → `Thư giãn` (chế độ `BOTH`).
+    - `playSessionEndSound()`: Âm chuông ngân êm (hợp âm 3 nốt / harmonic bell) khi hoàn thành phiên (kèm biến thể ngắn nhẹ khi kết thúc sớm).
+    - `startWheelSpinSound({ durationMs, totalRotationDeg, segmentCount })`: Chuỗi tiếng *tick* giảm tốc dần khớp đường cong `cubic-bezier(0.16, 1, 0.3, 1)` trong `4000ms` (mặc định), trả về handle `stop()` để huỷ tức thì.
+    - `playWheelWinSound()` & `playWheelLoseSound()`: Âm fanfare vui khi trúng `Thắng lớn` / nhận thưởng Vòng 2, và âm trầm ngắn khi vào `Xung`.
+  - Cung cấp `stopAllSounds()` để dừng ngay lập tức mọi âm thanh / chuỗi *tick* đang phát.
+- [x] Quản lý trạng thái Tắt/Mở âm thanh toàn cục (`src/components/SoundProvider.tsx`, `src/hooks/useSound.ts`, `src/app/layout.tsx`, `src/components/Navbar.tsx`):
+  - Lưu trạng thái `soundEnabled` (mặc định `true`) vào `localStorage` (`focus_app_sound_enabled_v1`), an toàn với SSR/hydration và trường hợp trình duyệt chặn storage.
+  - Cung cấp `SoundProvider` bọc ứng dụng trong `src/app/layout.tsx` và hook `useSound()` (`soundEnabled`, `toggleSound`, `setSoundEnabled`, các hàm phát âm tự kiểm tra cờ `soundEnabled`, tự động gọi `stopAllSounds()` khi chuyển sang tắt tiếng).
+  - Thêm nút **Bật/Tắt âm thanh** (icon `Volume2` / `VolumeX` từ `lucide-react`, có `aria-pressed` & `aria-label`) ngay trên `src/components/Navbar.tsx`.
+- [x] Tích hợp âm thanh vào Trang Bộ đếm ngược (`/timer` — `src/hooks/useTimerSession.ts`):
+  - Phát âm bắt đầu khi nhấn **Bắt đầu** (`startSession`).
+  - Phát âm chuyển giai đoạn khi chuyển `Tập trung` → `Thư giãn`.
+  - Phát âm kết thúc khi hoàn thành phiên (`finalizeCompleted`) và khi kết thúc sớm (`endSessionEarly`).
+  - Không phát âm khi reload trang khôi phục bản ghi interrupt cũ từ `localStorage`.
+- [x] Tích hợp âm thanh vào Trang 2 Vòng quay (`/wheel` — `src/components/wheel/WheelPageClient.tsx`):
+  - Phát chuỗi tiếng *tick* giảm tốc khi quay Vòng 1 (`handleSpinPrimary`) và Vòng 2 (`handleSpinSecondary`), khớp `DEFAULT_SPIN_DURATION_MS` (`4000ms`) và số lát cắt hiển thị (`expandWheelSegments`).
+  - Dừng chuỗi *tick* và phát âm kết quả khi dừng: `Thắng lớn` / phần thưởng Vòng 2 → `playWheelWinSound()`, `Xung` → `playWheelLoseSound()`.
+  - Dọn dẹp dừng âm khi component unmount, khi quay lại Vòng 1 trong lúc Vòng 2 đang quay, hoặc khi tắt tiếng giữa chừng.
+- [x] **Test Phần 9**:
+  - `src/lib/__tests__/sound.test.ts`: Unit test mock `AudioContext` kiểm tra lazy init, `resume()`, phát đủ các loại âm thanh (start, phase transition, end, wheel tick giảm tốc, win, lose), `stop()`/`stopAllSounds()`, và fallback khi không có Web Audio API.
+  - `src/components/__tests__/Navbar.test.tsx`: Test nút bật/tắt âm thanh, cập nhật `aria-pressed`, lưu và khôi phục trạng thái từ `localStorage`.
+  - `src/components/timer/__tests__/TimerPage.test.tsx`: Test gọi đúng âm thanh khi bắt đầu, chuyển giai đoạn, hoàn thành / kết thúc sớm và im lặng khi đã tắt âm.
+  - `src/components/wheel/__tests__/WheelPage.test.tsx`: Test phát âm quay & âm kết quả cho cả 2 vòng quay, dừng âm khi unmount hoặc tắt tiếng.
+  - Xác nhận `npm run typecheck`, `npm test` và `npm run build` đều pass.
+
+> ✅ Kết quả kiểm thử Phần 9: `npm run typecheck` (passed), `npm test` (14/14 files, 73/73 passed — bao gồm 7/7 trong `sound.test.ts`, 6/6 trong `Navbar.test.tsx`, 10/10 trong `TimerPage.test.tsx`, 7/7 trong `WheelPage.test.tsx`), `npm run build` (passed — Next.js 15.5.31, `/timer` 10.1 kB / 115 kB, `/wheel` 6.54 kB / 112 kB, `/stats` 114 kB / 221 kB).

@@ -8,6 +8,8 @@ import {
   spinWheel,
   type WheelSegment,
 } from "@/lib/wheel";
+import type { SoundPlaybackHandle } from "@/lib/sound";
+import { useSound } from "@/hooks/useSound";
 import { DEFAULT_SPIN_DURATION_MS, SpinWheel } from "./SpinWheel";
 import {
   WheelOptionManager,
@@ -61,11 +63,24 @@ export function WheelPageClient() {
 
   const [notice, setNotice] = useState<WheelNotice | null>(null);
 
+  const sound = useSound();
+  const soundRef = useRef(sound);
+
+  useEffect(() => {
+    soundRef.current = sound;
+  }, [sound]);
+
   const primaryTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const secondaryTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(
     null,
   );
+  const spinSoundRef = useRef<SoundPlaybackHandle | null>(null);
   const isMountedRef = useRef(true);
+
+  const stopSpinSound = useCallback(() => {
+    spinSoundRef.current?.stop();
+    spinSoundRef.current = null;
+  }, []);
 
   const clearSecondaryTimeout = useCallback(() => {
     if (secondaryTimeoutRef.current !== null) {
@@ -112,6 +127,7 @@ export function WheelPageClient() {
 
     return () => {
       isMountedRef.current = false;
+      stopSpinSound();
       if (primaryTimeoutRef.current !== null) {
         clearTimeout(primaryTimeoutRef.current);
         primaryTimeoutRef.current = null;
@@ -121,12 +137,13 @@ export function WheelPageClient() {
         secondaryTimeoutRef.current = null;
       }
     };
-  }, [loadOptions]);
+  }, [loadOptions, stopSpinSound]);
 
   const handleSpinPrimary = () => {
     if (isPrimarySpinning) return;
 
     clearSecondaryTimeout();
+    stopSpinSound();
     setIsSecondarySpinning(false);
     setSecondaryResult(null);
     setIsSecondWheelUnlocked(false);
@@ -136,6 +153,11 @@ export function WheelPageClient() {
     const spin = spinPrimaryWheel({ currentRotationDeg: primaryRotation });
     setPrimaryRotation(spin.targetRotationDeg);
     setIsPrimarySpinning(true);
+    spinSoundRef.current = soundRef.current.startWheelSpin({
+      durationMs: DEFAULT_SPIN_DURATION_MS,
+      totalRotationDeg: Math.abs(spin.targetRotationDeg - primaryRotation),
+      segmentCount: spin.segmentCount,
+    });
 
     if (primaryTimeoutRef.current !== null) {
       clearTimeout(primaryTimeoutRef.current);
@@ -143,12 +165,14 @@ export function WheelPageClient() {
 
     primaryTimeoutRef.current = setTimeout(() => {
       primaryTimeoutRef.current = null;
+      stopSpinSound();
       if (!isMountedRef.current) return;
 
       setIsPrimarySpinning(false);
       setPrimaryResult(spin.winner);
 
       if (spin.unlocksSecondWheel) {
+        soundRef.current.playWheelWin();
         setIsSecondWheelUnlocked(true);
         setNotice({
           type: "success",
@@ -157,6 +181,7 @@ export function WheelPageClient() {
             "Vòng quay 2 (Phần thưởng) đã được mở khoá. Hãy quay để nhận phần thưởng của bạn.",
         });
       } else {
+        soundRef.current.playWheelLose();
         setIsSecondWheelUnlocked(false);
         setNotice({
           type: "warning",
@@ -179,19 +204,27 @@ export function WheelPageClient() {
     }
 
     setSecondaryResult(null);
+    stopSpinSound();
 
     const spin = spinWheel(options, { currentRotationDeg: secondaryRotation });
     setSecondaryRotation(spin.targetRotationDeg);
     setIsSecondarySpinning(true);
+    spinSoundRef.current = soundRef.current.startWheelSpin({
+      durationMs: DEFAULT_SPIN_DURATION_MS,
+      totalRotationDeg: Math.abs(spin.targetRotationDeg - secondaryRotation),
+      segmentCount: spin.segmentCount,
+    });
 
     clearSecondaryTimeout();
 
     secondaryTimeoutRef.current = setTimeout(() => {
       secondaryTimeoutRef.current = null;
+      stopSpinSound();
       if (!isMountedRef.current) return;
 
       setIsSecondarySpinning(false);
       setSecondaryResult(spin.winner);
+      soundRef.current.playWheelWin();
       setNotice({
         type: "info",
         title: "Kết quả Vòng quay phần thưởng",

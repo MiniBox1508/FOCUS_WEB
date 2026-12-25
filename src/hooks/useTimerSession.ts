@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useSound } from "@/hooks/useSound";
 import {
   DEFAULT_STEP_MINUTES,
   MAX_DURATION_SEC,
@@ -348,6 +349,13 @@ export function useTimerSession(): UseTimerSessionReturn {
   const isStepValid = parsedStepMinutes !== null;
   const stepMinutes = parsedStepMinutes ?? DEFAULT_STEP_MINUTES;
 
+  const sound = useSound();
+  const soundRef = useRef(sound);
+
+  useEffect(() => {
+    soundRef.current = sound;
+  }, [sound]);
+
   // Refs to prevent stale closures in intervals and page exit handlers
   const timerStateRef = useRef<TimerState>(timerState);
   const runStatusRef = useRef<TimerRunStatus>(runStatus);
@@ -407,6 +415,7 @@ export function useTimerSession(): UseTimerSessionReturn {
       runStatusRef.current = "COMPLETED";
       setTimerState(finalState);
       setRunStatus("COMPLETED");
+      soundRef.current.playSessionEnd("completed");
 
       const snapshot = evaluateSessionProgress({
         mode: finalState.mode,
@@ -660,6 +669,10 @@ export function useTimerSession(): UseTimerSessionReturn {
         setTimerState(result.state);
       }
 
+      if (result.phaseTransitioned && !result.isFinished) {
+        soundRef.current.playPhaseTransition();
+      }
+
       if (result.phaseTransitioned && sessionIdRef.current) {
         void patchSession(sessionIdRef.current, {
           focusElapsedSec: result.state.focusElapsedSec,
@@ -885,6 +898,7 @@ export function useTimerSession(): UseTimerSessionReturn {
     runStatusRef.current = "RUNNING";
     setTimerState(initialState);
     setRunStatus("RUNNING");
+    soundRef.current.playSessionStart();
 
     const startedAt = new Date().toISOString();
 
@@ -1057,6 +1071,13 @@ export function useTimerSession(): UseTimerSessionReturn {
       timerStateRef.current = jumped.state;
       setTimerState(jumped.state);
 
+      if (
+        baseState.activePhase === "FOCUS" &&
+        jumped.state.activePhase === "RELAX"
+      ) {
+        soundRef.current.playPhaseTransition();
+      }
+
       if (runStatusRef.current === "RUNNING" && jumped.state.activePhase !== null) {
         clockRef.current = {
           phase: jumped.state.activePhase,
@@ -1106,6 +1127,7 @@ export function useTimerSession(): UseTimerSessionReturn {
     runStatusRef.current = "ENDED_EARLY";
     setTimerState(liveState);
     setRunStatus("ENDED_EARLY");
+    soundRef.current.playSessionEnd("early");
 
     const snap = evaluateSessionProgress({
       mode: liveState.mode,

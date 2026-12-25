@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { Navbar } from "@/components/Navbar";
+import { SoundProvider } from "@/components/SoundProvider";
 import "./globals.css";
 
 export const metadata: Metadata = {
@@ -16,8 +17,10 @@ export default function RootLayout({
   return (
     <html lang="vi">
       <body className="min-h-screen antialiased">
-        <Navbar />
-        <main className="mx-auto max-w-5xl px-4 py-8 sm:px-6">{children}</main>
+        <SoundProvider>
+          <Navbar />
+          <main className="mx-auto max-w-5xl px-4 py-8 sm:px-6">{children}</main>
+        </SoundProvider>
       </body>
     </html>
   );

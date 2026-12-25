@@ -7,8 +7,15 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import WheelPage from "@/app/wheel/page";
+import { Navbar } from "@/components/Navbar";
+import { SoundProvider } from "@/components/SoundProvider";
+import * as soundModule from "@/lib/sound";
 import { DEFAULT_SPIN_DURATION_MS } from "@/components/wheel/SpinWheel";
 import type { WheelOptionItem } from "@/components/wheel/WheelOptionManager";
+
+vi.mock("next/navigation", () => ({
+  usePathname: () => "/wheel",
+}));
 
 function createJsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -143,6 +150,7 @@ function mockCryptoValues(values: number[]) {
 
 describe("WheelPage", () => {
   beforeEach(() => {
+    window.localStorage.clear();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
@@ -419,5 +427,155 @@ describe("WheelPage", () => {
     expect(
       screen.getByText("Cần giữ lại ít nhất 1 lựa chọn cho vòng quay."),
     ).toBeInTheDocument();
+  });
+
+  it("phát âm quay và âm thắng/thua đúng cho cả 2 vòng quay", async () => {
+    vi.useFakeTimers();
+    // Lượt 1: Vòng 1 -> index 0 ("Thắng lớn")
+    // Lượt 2: Vòng 2 -> index 2 ("Nhắn tin với bạn bè")
+    // Lượt 3: Vòng 1 -> index 1 ("Xung")
+    mockCryptoValues([0, 0x8000_0000, 2, 0x8000_0000, 1, 0x8000_0000]);
+    mockWheelFetch();
+
+    const stopHandles: Array<ReturnType<typeof vi.fn>> = [];
+    const spinSpy = vi
+      .spyOn(soundModule, "startWheelSpinSound")
+      .mockImplementation(() => {
+        const stop = vi.fn();
+        stopHandles.push(stop);
+        return { stop };
+      });
+    const winSpy = vi
+      .spyOn(soundModule, "playWheelWinSound")
+      .mockImplementation(() => {});
+    const loseSpy = vi
+      .spyOn(soundModule, "playWheelLoseSound")
+      .mockImplementation(() => {});
+
+    render(<WheelPage />);
+    await flushMicrotasks();
+
+    // Vòng 1 -> Thắng lớn
+    fireEvent.click(screen.getByRole("button", { name: "Quay Vòng 1" }));
+    expect(spinSpy).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        durationMs: DEFAULT_SPIN_DURATION_MS,
+        segmentCount: 6,
+      }),
+    );
+
+    act(() => {
+      vi.advanceTimersByTime(DEFAULT_SPIN_DURATION_MS);
+    });
+    expect(stopHandles[0]).toHaveBeenCalledTimes(1);
+    expect(winSpy).toHaveBeenCalledTimes(1);
+    expect(loseSpy).not.toHaveBeenCalled();
+
+    // Vòng 2 -> phần thưởng
+    fireEvent.click(screen.getByRole("button", { name: "Quay Vòng 2" }));
+    expect(spinSpy).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        durationMs: DEFAULT_SPIN_DURATION_MS,
+        segmentCount: 6,
+      }),
+    );
+
+    act(() => {
+      vi.advanceTimersByTime(DEFAULT_SPIN_DURATION_MS);
+    });
+    expect(stopHandles[1]).toHaveBeenCalledTimes(1);
+    expect(winSpy).toHaveBeenCalledTimes(2);
+    expect(loseSpy).not.toHaveBeenCalled();
+
+    // Vòng 1 -> Xung
+    fireEvent.click(screen.getByRole("button", { name: "Quay Vòng 1" }));
+    act(() => {
+      vi.advanceTimersByTime(DEFAULT_SPIN_DURATION_MS);
+    });
+    expect(stopHandles[2]).toHaveBeenCalledTimes(1);
+    expect(loseSpy).toHaveBeenCalledTimes(1);
+    expect(winSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it("dừng âm quay khi unmount giữa chừng", async () => {
+    vi.useFakeTimers();
+    mockCryptoValues([0, 0x8000_0000]);
+    mockWheelFetch();
+
+    const stop = vi.fn();
+    vi.spyOn(soundModule, "startWheelSpinSound").mockReturnValue({ stop });
+    const winSpy = vi
+      .spyOn(soundModule, "playWheelWinSound")
+      .mockImplementation(() => {});
+
+    const { unmount } = render(<WheelPage />);
+    await flushMicrotasks();
+
+    fireEvent.click(screen.getByRole("button", { name: "Quay Vòng 1" }));
+    expect(stop).not.toHaveBeenCalled();
+
+    unmount();
+    expect(stop).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      vi.advanceTimersByTime(DEFAULT_SPIN_DURATION_MS);
+    });
+    expect(winSpy).not.toHaveBeenCalled();
+  });
+
+  it("tắt âm trước khi quay hoặc giữa chừng khi đang quay sẽ chặn âm hiệu ứng", async () => {
+    vi.useFakeTimers();
+    mockCryptoValues([0, 0x8000_0000, 1, 0x8000_0000]);
+    mockWheelFetch();
+
+    const stopSpin = vi.fn();
+    const spinSpy = vi
+      .spyOn(soundModule, "startWheelSpinSound")
+      .mockReturnValue({ stop: stopSpin });
+    const winSpy = vi
+      .spyOn(soundModule, "playWheelWinSound")
+      .mockImplementation(() => {});
+    const loseSpy = vi
+      .spyOn(soundModule, "playWheelLoseSound")
+      .mockImplementation(() => {});
+    const stopAllSpy = vi
+      .spyOn(soundModule, "stopAllSounds")
+      .mockImplementation(() => {});
+
+    render(
+      <SoundProvider>
+        <Navbar />
+        <WheelPage />
+      </SoundProvider>,
+    );
+    await flushMicrotasks();
+
+    // Tắt âm trước khi quay
+    fireEvent.click(screen.getByRole("button", { name: "Tắt âm thanh" }));
+    expect(stopAllSpy).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "Quay Vòng 1" }));
+    act(() => {
+      vi.advanceTimersByTime(DEFAULT_SPIN_DURATION_MS);
+    });
+    expect(spinSpy).not.toHaveBeenCalled();
+    expect(winSpy).not.toHaveBeenCalled();
+    expect(loseSpy).not.toHaveBeenCalled();
+
+    // Bật lại âm thanh -> bắt đầu quay -> tắt tiếng giữa chừng
+    fireEvent.click(screen.getByRole("button", { name: "Bật âm thanh" }));
+    fireEvent.click(screen.getByRole("button", { name: "Quay Vòng 1" }));
+    expect(spinSpy).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "Tắt âm thanh" }));
+    expect(stopAllSpy).toHaveBeenCalledTimes(2);
+
+    act(() => {
+      vi.advanceTimersByTime(DEFAULT_SPIN_DURATION_MS);
+    });
+    expect(winSpy).not.toHaveBeenCalled();
+    expect(loseSpy).not.toHaveBeenCalled();
   });
 });
