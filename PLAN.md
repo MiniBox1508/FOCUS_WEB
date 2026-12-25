@@ -19,6 +19,7 @@
 - [x] **Phần 5**: Trang 2 – Bộ 2 Vòng quay ngẫu nhiên (`/wheel`) + CRUD tuỳ chọn + Tests
 - [x] **Phần 6**: Trang 3 – Thống kê phiên theo Ngày / Tuần / Tháng / Năm (`/stats`) + Tests
 - [x] **Phần 7**: Tích hợp tổng thể, Kiểm thử toàn dự án, Cấu hình Git & Render Deploy (`render.yaml`)
+- [x] **Phần 8**: Nâng cấp cơ chế Random vòng quay sang CSPRNG Unbiased (`crypto.getRandomValues` + Rejection Sampling) & Nhân bản đều tối thiểu 6 thành phần + Tests
 
 ---
 
@@ -81,7 +82,7 @@
     - Tính phần trăm hoàn thành (`0–100%`) và xác định trạng thái chi tiết từng phần (`COMPLETED` / `INCOMPLETE` / `NOT_APPLICABLE`) cho cả 3 chế độ phiên (`FOCUS_ONLY`, `RELAX_ONLY`, `BOTH`).
   - `src/lib/wheel.ts`:
     - Cấu hình Vòng quay 1 cố định 2 mục (`Thắng lớn`, `Xung`).
-    - Logic quay ngẫu nhiên, tính góc quay dừng chính xác khớp với lát cắt mục tiêu, và kiểm tra điều kiện mở khoá Vòng quay 2 (`result === "Thắng lớn"`).
+    - Logic quay ngẫu nhiên (ban đầu dùng `Math.random()`, đã nâng cấp lên CSPRNG Unbiased và nhân bản đều tối thiểu 6 thành phần tại Phần 8), tính góc quay dừng chính xác khớp với lát cắt mục tiêu, và kiểm tra điều kiện mở khoá Vòng quay 2 (`result === "Thắng lớn"`).
   - `src/lib/stats.ts`:
     - Tính khoảng thời gian theo mốc (`day`, `week`, `month`, `year`) và nhóm dữ liệu thống kê (tổng số phiên, tỷ lệ hoàn thành, tổng phút tập trung/thư giãn, mảng dữ liệu biểu đồ).
   - `src/lib/api-utils.ts`: Helper parse JSON/text body (hỗ trợ `navigator.sendBeacon`) và trả lỗi chuẩn hoá.
@@ -190,3 +191,25 @@
 - [x] Khởi tạo Git repository (`git init -b main`), kiểm tra `git status` sạch sẽ và commit bản đầu tiên cục bộ, sẵn sàng đẩy lên remote repo.
 
 > ✅ Kết quả kiểm thử Phần 7: `npx prisma validate` (passed — Prisma CLI 6.19.3), `npm run typecheck` (passed), `npm test` (13/13 files, 54/54 passed — bao gồm 3/3 tests trong `deployment-config.test.ts`), `npm run build` (passed — Next.js 15.5.31, 6 API routes `ƒ`, `/timer`, `/wheel`, `/stats` `○`). Git repo đã khởi tạo trên nhánh `main` và sẵn sàng push lên remote.
+
+---
+
+### [x] Phần 8: Nâng cấp cơ chế Random vòng quay (CSPRNG Unbiased & Tối thiểu 6 thành phần)
+**Mục tiêu**: Nâng cấp cơ chế quay ngẫu nhiên của cả 2 vòng quay trong `src/lib/wheel.ts` sang chuẩn mật mã **CSPRNG Unbiased** (`crypto.getRandomValues` + Rejection Sampling) kết hợp tách riêng số ngẫu nhiên cho `offsetRatio`, đồng thời tự động nhân bản đều các thành phần khi vòng quay có dưới 6 mục để mỗi vòng quay luôn có `>= 6` lát cắt hiển thị và quay với tỉ lệ công bằng tuyệt đối.
+
+- [x] Nâng cấp core logic trong `src/lib/wheel.ts`:
+  - Thêm hằng `MIN_WHEEL_SEGMENTS = 6` và hàm `expandWheelSegments`: tính `repeatCount = Math.max(1, Math.ceil(minSegments / segments.length))`, nhân bản đều và xếp xen kẽ giữ nguyên object/`id` gốc (`1 → 6`, `2 → 6`, `3 → 6`, `4 → 8`, `5 → 10`, `>= 6` giữ nguyên).
+  - Thêm `defaultRandomUint32()` sử dụng Web Crypto API `globalThis.crypto.getRandomValues(new Uint32Array(1))` thay cho `Math.random()`.
+  - Thêm `getUnbiasedRandomInt(maxExclusive, randomUint32)` áp dụng **Rejection Sampling** (`limit = Math.floor(0x1_0000_0000 / maxExclusive) * maxExclusive`, bỏ qua giá trị `>= limit`, tối đa 1024 lần thử) để loại bỏ hoàn toàn *modulo bias*.
+  - Thêm `getRandomUnitFloat(randomUint32)` sinh số ngẫu nhiên độc lập thứ 2 trong `[0, 1)` để tính `offsetRatio` trong `[0.15, 0.85]`, khắc phục lệch biên theo chỉ số lát cắt.
+  - Cập nhật `SpinResult` thêm `segmentCount`, bổ sung `SpinWheelOptions`, cập nhật `spinWheel` và `spinPrimaryWheel` sử dụng các hàm trên (hỗ trợ inject `randomUint32` cho test).
+- [x] Cập nhật hiển thị trong `src/components/wheel/SpinWheel.tsx`:
+  - Render dựa trên `displaySegments = expandWheelSegments(segments)` (khớp 100% với logic quay trong `wheel.ts`).
+  - Giữ `aria-label` dùng danh sách `segments` gốc cho gọn với trình đọc màn hình.
+  - Đổi React `key` sang ``${segment.id}-${index}`` để tránh cảnh báo duplicate key khi lát cắt được nhân bản.
+  - Tinh chỉnh `getSliceFontSize` cho 6, 8 và >8 lát cắt.
+- [x] **Test Phần 8**:
+  - Cập nhật `src/lib/__tests__/wheel.test.ts`: test `expandWheelSegments` (N = 0..7, tỉ lệ đều, xen kẽ, giữ nguyên `id`), test Rejection Sampling (`limit = 4294967292`), test tính độc lập của `offsetRatio`, test quay thật với `crypto.getRandomValues` (200 lượt Vòng 1 + 300 lượt Vòng 2) và kiểm tra góc dừng khớp 100% `winnerIndex`.
+  - Cập nhật `src/components/wheel/__tests__/WheelPage.test.tsx`: thay mock `Math.random` bằng mock `globalThis.crypto.getRandomValues` (2 lần gọi/lượt quay), xác minh đúng số lát cắt nhân bản khi mặc định, thêm mới và xoá tuỳ chọn (2 mục → 3 mỗi mục, 3 mục → 2 mỗi mục, 1 mục → 6 lát).
+
+> ✅ Kết quả kiểm thử Phần 8: `npm run typecheck` (passed), `npm test` (13/13 files, 58/58 passed — bao gồm 10/10 trong `wheel.test.ts` và 4/4 trong `WheelPage.test.tsx`, không có cảnh báo duplicate React key), `npm run build` (passed — Next.js 15.5.31, route `/wheel` 7.15 kB, First Load JS 110 kB).

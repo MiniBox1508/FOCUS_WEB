@@ -1,6 +1,6 @@
 "use client";
 
-import type { WheelSegment } from "@/lib/wheel";
+import { expandWheelSegments, type WheelSegment } from "@/lib/wheel";
 
 export const DEFAULT_SPIN_DURATION_MS = 4000;
 
@@ -62,14 +62,16 @@ function getSliceFontSize(segmentCount: number, labelLength: number): number {
   let baseSize: number;
   if (segmentCount <= 2) {
     baseSize = 15;
-  } else if (segmentCount <= 5) {
+  } else if (segmentCount <= 6) {
     baseSize = 12;
+  } else if (segmentCount <= 8) {
+    baseSize = 11;
   } else {
-    baseSize = 10.5;
+    baseSize = 10;
   }
 
   if (labelLength > 15) {
-    return Math.max(9.5, baseSize - 1.5);
+    return Math.max(9, baseSize - 1.5);
   }
   return baseSize;
 }
@@ -103,7 +105,8 @@ export function SpinWheel({
   testId,
   onSpin,
 }: SpinWheelProps) {
-  const segmentCount = segments.length;
+  const displaySegments = expandWheelSegments(segments);
+  const segmentCount = displaySegments.length;
   const segmentAngle = segmentCount > 0 ? 360 / segmentCount : 0;
 
   return (
@@ -176,12 +179,12 @@ export function SpinWheel({
 
                 {segmentCount === 1 ? (
                   <g>
-                    <title>{segments[0].label}</title>
+                    <title>{displaySegments[0].label}</title>
                     <circle
                       cx={CX}
                       cy={CY}
                       r={RADIUS}
-                      fill={segments[0].color}
+                      fill={displaySegments[0].color}
                       stroke="#ffffff"
                       strokeWidth="2"
                     />
@@ -194,11 +197,11 @@ export function SpinWheel({
                       textAnchor="middle"
                       dominantBaseline="middle"
                     >
-                      {formatSliceLabel(segments[0].label)}
+                      {formatSliceLabel(displaySegments[0].label)}
                     </text>
                   </g>
                 ) : (
-                  segments.map((segment, index) => {
+                  displaySegments.map((segment, index) => {
                     const startDeg = index * segmentAngle;
                     const endDeg = (index + 1) * segmentAngle;
                     const midDeg = (index + 0.5) * segmentAngle;
@@ -212,7 +215,7 @@ export function SpinWheel({
                     );
 
                     return (
-                      <g key={segment.id}>
+                      <g key={`${segment.id}-${index}`}>
                         <title>{segment.label}</title>
                         <path
                           d={describeSlicePath(startDeg, endDeg)}

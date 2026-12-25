@@ -129,6 +129,18 @@ function parseFetchBody(call: [input: RequestInfo | URL, init?: RequestInit]) {
   return typeof body === "string" ? JSON.parse(body) : null;
 }
 
+function mockCryptoValues(values: number[]) {
+  let index = 0;
+  return vi
+    .spyOn(globalThis.crypto, "getRandomValues")
+    .mockImplementation(<T extends ArrayBufferView | null>(array: T): T => {
+      if (array instanceof Uint32Array) {
+        array[0] = values[index++] ?? 0;
+      }
+      return array;
+    });
+}
+
 describe("WheelPage", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
@@ -152,11 +164,11 @@ describe("WheelPage", () => {
 
     const primaryWheel = screen.getByTestId("primary-wheel-section");
     expect(
-      within(primaryWheel).getByText("Thắng lớn", { selector: "text" }),
-    ).toBeInTheDocument();
+      within(primaryWheel).getAllByText("Thắng lớn", { selector: "text" }),
+    ).toHaveLength(3);
     expect(
-      within(primaryWheel).getByText("Xung", { selector: "text" }),
-    ).toBeInTheDocument();
+      within(primaryWheel).getAllByText("Xung", { selector: "text" }),
+    ).toHaveLength(3);
     expect(
       within(primaryWheel).getByRole("button", { name: "Quay Vòng 1" }),
     ).toBeEnabled();
@@ -178,13 +190,14 @@ describe("WheelPage", () => {
 
   it("khi Vòng quay 1 dừng ở Xung thì Vòng quay 2 vẫn ẩn", async () => {
     vi.useFakeTimers();
-    vi.spyOn(Math, "random").mockReturnValue(0.8);
+    const cryptoSpy = mockCryptoValues([1, 0x8000_0000]);
     mockWheelFetch();
 
     render(<WheelPage />);
     await flushMicrotasks();
 
     fireEvent.click(screen.getByRole("button", { name: "Quay Vòng 1" }));
+    expect(cryptoSpy).toHaveBeenCalledTimes(2);
     expect(
       screen.getByRole("button", { name: "Đang quay..." }),
     ).toBeDisabled();
@@ -206,13 +219,23 @@ describe("WheelPage", () => {
 
   it("mở khoá Vòng quay 2 khi trúng Thắng lớn, quay nhận thưởng và ẩn lại nếu quay lại vào Xung", async () => {
     vi.useFakeTimers();
-    const randomSpy = vi.spyOn(Math, "random").mockReturnValue(0.1);
+    // Lượt 1: Vòng 1 -> index 2 ("Thắng lớn")
+    // Lượt 2: Vòng 2 (3 mục nhân bản thành 6) -> index 4 ("Gọi điện về nhà")
+    // Lượt 3: Vòng 1 -> index 5 ("Xung")
+    const cryptoSpy = mockCryptoValues([
+      2,
+      0x8000_0000,
+      4,
+      0x8000_0000,
+      5,
+      0x8000_0000,
+    ]);
     mockWheelFetch();
 
     render(<WheelPage />);
     await flushMicrotasks();
 
-    // Lượt 1: Vòng 1 -> Thắng lớn (0.1)
+    // Lượt 1: Vòng 1 -> Thắng lớn
     fireEvent.click(screen.getByRole("button", { name: "Quay Vòng 1" }));
     act(() => {
       vi.advanceTimersByTime(DEFAULT_SPIN_DURATION_MS);
@@ -227,20 +250,23 @@ describe("WheelPage", () => {
 
     const secondaryWheel = screen.getByTestId("secondary-wheel-section");
     expect(
-      within(secondaryWheel).getByText("Uống cà phê", { selector: "text" }),
-    ).toBeInTheDocument();
+      within(secondaryWheel).getAllByText("Uống cà phê", { selector: "text" }),
+    ).toHaveLength(2);
     expect(
-      within(secondaryWheel).getByText("Gọi điện về nhà", { selector: "text" }),
-    ).toBeInTheDocument();
-    expect(
-      within(secondaryWheel).getByText("Nhắn tin với bạn bè", {
+      within(secondaryWheel).getAllByText("Gọi điện về nhà", {
         selector: "text",
       }),
-    ).toBeInTheDocument();
+    ).toHaveLength(2);
+    expect(
+      within(secondaryWheel).getAllByText("Nhắn tin với bạn bè", {
+        selector: "text",
+      }),
+    ).toHaveLength(2);
 
-    // Quay Vòng 2 -> Math.random() = 0.4 => index 1 ("Gọi điện về nhà")
-    randomSpy.mockReturnValue(0.4);
-    fireEvent.click(within(secondaryWheel).getByRole("button", { name: "Quay Vòng 2" }));
+    // Quay Vòng 2 -> index 4 ("Gọi điện về nhà")
+    fireEvent.click(
+      within(secondaryWheel).getByRole("button", { name: "Quay Vòng 2" }),
+    );
     act(() => {
       vi.advanceTimersByTime(DEFAULT_SPIN_DURATION_MS);
     });
@@ -252,9 +278,9 @@ describe("WheelPage", () => {
       "Phần thưởng của bạn là: Gọi điện về nhà",
     );
 
-    // Quay lại Vòng 1 -> Xung (0.85) -> ẩn lại Vòng 2
-    randomSpy.mockReturnValue(0.85);
+    // Quay lại Vòng 1 -> index 5 ("Xung") -> ẩn lại Vòng 2
     fireEvent.click(screen.getByRole("button", { name: "Quay Vòng 1" }));
+    expect(cryptoSpy).toHaveBeenCalledTimes(6);
     expect(
       screen.queryByTestId("secondary-wheel-section"),
     ).not.toBeInTheDocument();
@@ -276,7 +302,7 @@ describe("WheelPage", () => {
 
   it("thêm mới, báo lỗi trùng/rỗng, xoá tuỳ chọn và chặn xoá lựa chọn cuối cùng", async () => {
     vi.useFakeTimers();
-    vi.spyOn(Math, "random").mockReturnValue(0.1);
+    mockCryptoValues([0, 0x8000_0000]);
     const { fetchMock } = mockWheelFetch([
       {
         id: "opt-1",
@@ -297,11 +323,24 @@ describe("WheelPage", () => {
     render(<WheelPage />);
     await flushMicrotasks();
 
-    // Mở khoá Vòng quay 2 để xác minh danh sách cập nhật cả trên vòng quay
+    // Mở khoá Vòng quay 2 để xác minh danh sách cập nhật và nhân bản đều trên vòng quay
     fireEvent.click(screen.getByRole("button", { name: "Quay Vòng 1" }));
     act(() => {
       vi.advanceTimersByTime(DEFAULT_SPIN_DURATION_MS);
     });
+
+    expect(
+      within(screen.getByTestId("secondary-wheel-section")).getAllByText(
+        "Uống cà phê",
+        { selector: "text" },
+      ),
+    ).toHaveLength(3);
+    expect(
+      within(screen.getByTestId("secondary-wheel-section")).getAllByText(
+        "Đi dạo",
+        { selector: "text" },
+      ),
+    ).toHaveLength(3);
 
     const input = screen.getByLabelText("Tên lựa chọn mới");
     const submitBtn = screen.getByRole("button", { name: "Thêm lựa chọn" });
@@ -324,7 +363,7 @@ describe("WheelPage", () => {
       "Lựa chọn này đã tồn tại",
     );
 
-    // Thêm lựa chọn hợp lệ -> gọi POST { label: "Đọc 10 trang sách" }
+    // Thêm lựa chọn hợp lệ -> gọi POST { label: "Đọc 10 trang sách" } (3 mục -> mỗi mục 2 lát)
     fireEvent.change(input, { target: { value: "Đọc 10 trang sách" } });
     fireEvent.click(submitBtn);
     await flushMicrotasks();
@@ -344,11 +383,11 @@ describe("WheelPage", () => {
     });
     expect(within(list).getByText("Đọc 10 trang sách")).toBeInTheDocument();
     expect(
-      within(screen.getByTestId("secondary-wheel-section")).getByText(
+      within(screen.getByTestId("secondary-wheel-section")).getAllByText(
         "Đọc 10 trang sách",
         { selector: "text" },
       ),
-    ).toBeInTheDocument();
+    ).toHaveLength(2);
 
     // Xoá "Đi dạo" và "Đọc 10 trang sách"
     fireEvent.click(screen.getByRole("button", { name: "Xoá Đi dạo" }));
@@ -367,7 +406,13 @@ describe("WheelPage", () => {
       within(list).queryByText("Đọc 10 trang sách"),
     ).not.toBeInTheDocument();
 
-    // Còn 1 lựa chọn cuối cùng -> nút xoá bị disabled và có cảnh báo
+    // Còn 1 lựa chọn cuối cùng -> nhân bản thành 6 lát, nút xoá bị disabled và có cảnh báo
+    expect(
+      within(screen.getByTestId("secondary-wheel-section")).getAllByText(
+        "Uống cà phê",
+        { selector: "text" },
+      ),
+    ).toHaveLength(6);
     expect(
       screen.getByRole("button", { name: "Xoá Uống cà phê" }),
     ).toBeDisabled();
