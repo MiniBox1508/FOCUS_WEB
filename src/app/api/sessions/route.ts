@@ -1,0 +1,133 @@
+import { NextResponse } from "next/server";
+import { z } from "zod";
+import {
+  errorResponse,
+  parseJsonBody,
+  validationErrorResponse,
+} from "@/lib/api-utils";
+import { prisma } from "@/lib/prisma";
+import {
+  evaluateSessionProgress,
+  MAX_DURATION_SEC,
+  SESSION_MODES,
+} from "@/lib/timer";
+
+const createSessionSchema = z
+  .object({
+    mode: z.enum(SESSION_MODES),
+    focusDurationSec: z.number().int().min(0).max(MAX_DURATION_SEC).default(0),
+    relaxDurationSec: z.number().int().min(0).max(MAX_DURATION_SEC).default(0),
+    startedAt: z.string().datetime().optional(),
+  })
+  .superRefine((data, ctx) => {
+    if (
+      (data.mode === "FOCUS_ONLY" || data.mode === "BOTH") &&
+      data.focusDurationSec <= 0
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["focusDurationSec"],
+        message: "Thời gian tập trung phải lớn hơn 0",
+      });
+    }
+    if (
+      (data.mode === "RELAX_ONLY" || data.mode === "BOTH") &&
+      data.relaxDurationSec <= 0
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["relaxDurationSec"],
+        message: "Thời gian thư giãn phải lớn hơn 0",
+      });
+    }
+  });
+
+const listQuerySchema = z.object({
+  status: z.enum(["IN_PROGRESS", "COMPLETED", "INCOMPLETE"]).optional(),
+  mode: z.enum(SESSION_MODES).optional(),
+  limit: z.coerce.number().int().min(1).max(200).default(50),
+});
+
+export async function POST(request: Request) {
+  const parsedBody = await parseJsonBody(request);
+  if (!parsedBody.ok) {
+    return errorResponse(parsedBody.error, 400);
+  }
+
+  const parsed = createSessionSchema.safeParse(parsedBody.data);
+  if (!parsed.success) {
+    return validationErrorResponse(parsed.error);
+  }
+
+  const { mode, focusDurationSec, relaxDurationSec, startedAt } = parsed.data;
+  const snapshot = evaluateSessionProgress({
+    mode,
+    focusDurationSec,
+    focusElapsedSec: 0,
+    relaxDurationSec,
+    relaxElapsedSec: 0,
+    finalizeAs: "IN_PROGRESS",
+  });
+
+  const session = await prisma.focusSession.create({
+    data: {
+      mode,
+      status: snapshot.status,
+      focusDurationSec: snapshot.focusDurationSec,
+      focusElapsedSec: snapshot.focusElapsedSec,
+      focusStatus: snapshot.focusStatus,
+      focusProgressPct: snapshot.focusProgressPct,
+      relaxDurationSec: snapshot.relaxDurationSec,
+      relaxElapsedSec: snapshot.relaxElapsedSec,
+      relaxStatus: snapshot.relaxStatus,
+      relaxProgressPct: snapshot.relaxProgressPct,
+      startedAt: startedAt ? new Date(startedAt) : new Date(),
+      endedAt: null,
+    },
+  });
+
+  return NextResponse.json({ session }, { status: 201 });
+}
+
+export async function GET(request: Request) {
+  const { searchParams } = new URL(request.url);
+  const rawQuery: Record<string, string> = {};
+
+  const statusParam = searchParams.get("status");
+  if (statusParam !== null) {
+    rawQuery.status = statusParam;
+  }
+  const modeParam = searchParams.get("mode");
+  if (modeParam !== null) {
+    rawQuery.mode = modeParam;
+  }
+  const limitParam = searchParams.get("limit");
+  if (limitParam !== null) {
+    rawQuery.limit = limitParam;
+  }
+
+  const parsed = listQuerySchema.safeParse(rawQuery);
+  if (!parsed.success) {
+    return validationErrorResponse(parsed.error, "Tham số truy vấn không hợp lệ");
+  }
+
+  const where: {
+    status?: "IN_PROGRESS" | "COMPLETED" | "INCOMPLETE";
+    mode?: "FOCUS_ONLY" | "RELAX_ONLY" | "BOTH";
+  } = {};
+
+  if (parsed.data.status) {
+    where.status = parsed.data.status;
+  }
+  if (parsed.data.mode) {
+    where.mode = parsed.data.mode;
+  }
+
+  const sessions = await prisma.focusSession.findMany({
+    where,
+    orderBy: { startedAt: "desc" },
+    take: parsed.data.limit,
+  });
+
+  return NextResponse.json({ sessions });
+}

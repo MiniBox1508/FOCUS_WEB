@@ -1,0 +1,192 @@
+# Kế Hoạch Triển Khai Dự Án FOCUS_APP (Hướng 2: Next.js Full-stack)
+
+## Tổng quan kiến trúc & Công nghệ
+- **Framework**: Next.js (App Router) + TypeScript + Tailwind CSS
+- **Database & ORM**: Prisma ORM + PostgreSQL (Local PostgreSQL 16 cho phát triển, Render Managed PostgreSQL cho production qua `DATABASE_URL`)
+- **UI & Biểu đồ**: `lucide-react` (biểu tượng), `recharts` (biểu đồ thống kê), HTML5 Canvas / SVG (hiệu ứng 2 vòng quay)
+- **Validation**: `zod` (kiểm tra dữ liệu đầu vào cho API Routes)
+- **Kiểm thử (Testing)**: Vitest + React Testing Library + `@testing-library/user-event` + `jsdom` (Unit tests cho core logic, API handler tests, Component tests)
+- **Triển khai & Quản lý mã nguồn**: Git + Render (`render.yaml` Blueprint gồm 1 Web Service + 1 Render PostgreSQL)
+- **Phạm vi mặc định**: Ứng dụng cá nhân dùng trực tiếp (không cần đăng nhập).
+
+## Bảng theo dõi tiến độ tổng thể
+> **Quy ước đánh dấu**: Mỗi khi hoàn thành xong 1 phần (bao gồm cả viết và chạy pass toàn bộ test của phần đó), cập nhật trạng thái phần đó từ `[ ]` sang `[x]`, đánh dấu các mục con tương ứng và ghi lại kết quả kiểm thử.
+
+- [x] **Phần 1**: Khởi tạo dự án Next.js, TypeScript, Tailwind CSS & Hạ tầng Testing
+- [x] **Phần 2**: Thiết kế Database Schema (Prisma + PostgreSQL), Seed dữ liệu & Kết nối DB
+- [x] **Phần 3**: Xây dựng Core Logic & API Routes (Sessions, Reload Interrupt, Wheel Options, Stats) + Tests
+- [x] **Phần 4**: Trang 1 – Bộ đếm ngược Tập trung & Thư giãn (`/timer`) + Cơ chế lưu khi Reload + Tests
+- [x] **Phần 5**: Trang 2 – Bộ 2 Vòng quay ngẫu nhiên (`/wheel`) + CRUD tuỳ chọn + Tests
+- [x] **Phần 6**: Trang 3 – Thống kê phiên theo Ngày / Tuần / Tháng / Năm (`/stats`) + Tests
+- [x] **Phần 7**: Tích hợp tổng thể, Kiểm thử toàn dự án, Cấu hình Git & Render Deploy (`render.yaml`)
+
+---
+
+## Chi tiết từng phần
+
+### [x] Phần 1: Khởi tạo dự án Next.js, TypeScript, Tailwind CSS & Hạ tầng Testing
+**Mục tiêu**: Dựng khung dự án Next.js App Router sạch, thanh điều hướng chung cho 3 trang (`/timer`, `/wheel`, `/stats`) và cấu hình sẵn bộ test Vitest + React Testing Library.
+
+- [x] Khởi tạo dự án Next.js (App Router, TypeScript, Tailwind CSS, thư mục `src/`).
+- [x] Cài đặt các thư viện cần thiết: `prisma`, `@prisma/client`, `zod`, `lucide-react`, `recharts`.
+- [x] Cài đặt thư viện test: `vitest`, `@vitejs/plugin-react`, `jsdom`, `@testing-library/react`, `@testing-library/jest-dom`, `@testing-library/user-event`.
+- [x] Cấu hình `vitest.config.ts`, `src/test/setup.ts` và thêm script `"test"`, `"test:watch"`, `"typecheck"` trong `package.json`.
+- [x] Tạo layout chung (`src/app/layout.tsx`) kèm thanh điều hướng (`src/components/Navbar.tsx`) chuyển đổi giữa 3 trang:
+  - `/timer` (Tập trung & Thư giãn) — trang `/` tự redirect sang `/timer`
+  - `/wheel` (Vòng quay)
+  - `/stats` (Thống kê)
+- [x] **Test Phần 1**:
+  - `src/components/__tests__/Navbar.test.tsx`: kiểm tra render đủ 3 liên kết điều hướng và trạng thái active.
+  - Xác nhận `npm test` và `npm run typecheck` chạy pass.
+
+> ✅ Kết quả kiểm thử Phần 1: `npm test` (4/4 passed), `npm run build` (passed — Next.js 15.5.31), `npm run typecheck` (passed).
+
+---
+
+### [x] Phần 2: Thiết kế Database Schema (Prisma + PostgreSQL), Seed dữ liệu & Kết nối DB
+**Mục tiêu**: Xây dựng cấu trúc cơ sở dữ liệu PostgreSQL chuẩn hoá, seed sẵn 3 lựa chọn mặc định cho vòng quay thứ 2 và kiểm tra kết nối DB cục bộ.
+
+- [x] Cấu hình `prisma/schema.prisma` với PostgreSQL (`env("DATABASE_URL")`):
+  - Enum `SessionMode`: `FOCUS_ONLY`, `RELAX_ONLY`, `BOTH`
+  - Enum `SessionStatus`: `IN_PROGRESS`, `COMPLETED`, `INCOMPLETE`
+  - Enum `PhaseStatus`: `NOT_APPLICABLE`, `PENDING`, `IN_PROGRESS`, `COMPLETED`, `INCOMPLETE`
+  - Model `FocusSession` (bảng `focus_sessions`):
+    - `id`, `mode`, `status`
+    - `focusDurationSec`, `focusElapsedSec`, `focusStatus`, `focusProgressPct`
+    - `relaxDurationSec`, `relaxElapsedSec`, `relaxStatus`, `relaxProgressPct`
+    - `startedAt`, `endedAt`, `createdAt`, `updatedAt`
+    - Index trên `startedAt` và `status`
+  - Model `WheelOption` (bảng `wheel_options`):
+    - `id`, `label`, `color`, `isDefault`, `createdAt`
+- [x] Tạo `src/lib/prisma.ts` (Prisma Client singleton tránh tạo nhiều connection khi dev hot-reload).
+- [x] Tạo `prisma/seed.ts` (idempotent, kèm `prisma/seed-utils.ts` và unit test) khởi tạo 3 mục mặc định cho Vòng quay 2:
+  1. `Uống cà phê`
+  2. `Gọi điện về nhà`
+  3. `Nhắn tin với bạn bè`
+- [x] Tạo `.env.example` mẫu cho `DATABASE_URL` và tạo migration SQL đầu tiên offline (`prisma/migrations/20261225000000_init/migration.sql` kèm `migration_lock.toml`), sẵn sàng chạy `npx prisma migrate deploy && npx prisma db seed` khi có PostgreSQL.
+- [x] **Test Phần 2**:
+  - Đã xác nhận `npx prisma validate`, `npx prisma generate`, kiểm tra cấu trúc migration SQL, singleton Prisma Client, enum/model metadata và kiểm thử CRUD + idempotent seed với mock data in-memory (không sinh trùng dữ liệu khi chạy seed lại nhiều lần).
+
+> ✅ Kết quả kiểm thử Phần 2 (kiểm thử với mock data & offline migration): `npx prisma validate` (passed), `npx prisma generate` (passed — Prisma Client v6.19.3), `npm test` (3/3 files, 11/11 passed), `npm run typecheck` (passed), `npm run build` (passed — Next.js 15.5.31). Sẵn sàng chạy `npx prisma migrate deploy && npx prisma db seed` khi cấu hình PostgreSQL.
+
+---
+
+### [x] Phần 3: Xây dựng Core Logic & API Routes + Unit/API Tests
+**Mục tiêu**: Tách toàn bộ nghiệp vụ tính toán vào các module thuần (dễ test, không phụ thuộc UI) và xây dựng đầy đủ REST API Route Handlers.
+
+- [x] **Core Logic Modules**:
+  - `src/lib/timer.ts`:
+    - Các mốc tập trung (`25p`, `30p`, `45p`, `1h (60p)`, `1h15p`, `1h30p`) và thư giãn (`5p`, `10p`, `15p`).
+    - Tính toán bước nhảy tua nhanh / tua lùi (mặc định 5 phút, cho phép tuỳ chỉnh), xử lý chặn biên (`0` đến `durationSec`) và tự chuyển phase khi tua vượt thời gian còn lại.
+    - Tính phần trăm hoàn thành (`0–100%`) và xác định trạng thái chi tiết từng phần (`COMPLETED` / `INCOMPLETE` / `NOT_APPLICABLE`) cho cả 3 chế độ phiên (`FOCUS_ONLY`, `RELAX_ONLY`, `BOTH`).
+  - `src/lib/wheel.ts`:
+    - Cấu hình Vòng quay 1 cố định 2 mục (`Thắng lớn`, `Xung`).
+    - Logic quay ngẫu nhiên, tính góc quay dừng chính xác khớp với lát cắt mục tiêu, và kiểm tra điều kiện mở khoá Vòng quay 2 (`result === "Thắng lớn"`).
+  - `src/lib/stats.ts`:
+    - Tính khoảng thời gian theo mốc (`day`, `week`, `month`, `year`) và nhóm dữ liệu thống kê (tổng số phiên, tỷ lệ hoàn thành, tổng phút tập trung/thư giãn, mảng dữ liệu biểu đồ).
+  - `src/lib/api-utils.ts`: Helper parse JSON/text body (hỗ trợ `navigator.sendBeacon`) và trả lỗi chuẩn hoá.
+- [x] **API Route Handlers (kèm Zod validation)**:
+  - `POST /api/sessions` & `GET /api/sessions`: Tạo phiên mới (`IN_PROGRESS`) / lấy danh sách phiên.
+  - `GET /api/sessions/[id]` & `PATCH /api/sessions/[id]`: Lấy chi tiết, cập nhật tiến độ định kỳ (heartbeat), tạm dừng, chuyển giai đoạn hoặc chốt hoàn thành (`COMPLETED`).
+  - `POST /api/sessions/[id]/interrupt`: Endpoint chuyên biệt cho `navigator.sendBeacon` khi reload/đóng trang — chốt trạng thái `INCOMPLETE` kèm phần đã hoàn thành và `%` phần chưa hoàn thành.
+  - `GET /api/wheel-options` & `POST /api/wheel-options`: Lấy danh sách & thêm tuỳ chọn mới cho Vòng quay 2 (tránh trùng rỗng/trùng tên).
+  - `DELETE /api/wheel-options/[id]`: Xoá tuỳ chọn (chặn xoá nếu chỉ còn 1 lựa chọn cuối cùng để đảm bảo vòng quay hợp lệ).
+  - `GET /api/stats?period=day|week|month|year&date=YYYY-MM-DD`: Trả về dữ liệu tổng hợp, dữ liệu biểu đồ và lịch sử chi tiết các phiên trong mốc chọn.
+- [x] **Test Phần 3**:
+  - `src/lib/__tests__/timer.test.ts`: Test 3 chế độ phiên, các mốc thời gian, tua nhanh/lùi mặc định & tuỳ chỉnh, tua vượt biên, tính `%` và trạng thái từng phần khi dừng giữa chừng.
+  - `src/lib/__tests__/wheel.test.ts`: Test Vòng 1 chỉ trả về `Thắng lớn`/`Xung`, điều kiện hiện Vòng 2, tính góc dừng khớp lát cắt.
+  - `src/lib/__tests__/stats.test.ts`: Test gom nhóm theo Ngày/Tuần/Tháng/Năm và tính tổng phút/tỷ lệ hoàn thành.
+  - `src/app/api/__tests__/sessions.test.ts`, `wheel-options.test.ts`, `stats.test.ts`: Test API routes (validate input lỗi 400, CRUD đúng, interrupt chốt `INCOMPLETE` đúng, không xoá được option cuối cùng).
+
+> ✅ Kết quả kiểm thử Phần 3: `npm run typecheck` (passed), `npm test` (9/9 files, 36/36 passed), `npm run build` (passed — Next.js 15.5.31, toàn bộ 6 route API `/api/sessions`, `/api/sessions/[id]`, `/api/sessions/[id]/interrupt`, `/api/wheel-options`, `/api/wheel-options/[id]`, `/api/stats` compile sạch).
+
+---
+
+### [x] Phần 4: Trang 1 – Bộ đếm ngược Tập trung & Thư giãn (`/timer`) + Reload Handling + Tests
+**Mục tiêu**: Xây dựng giao diện bộ đếm ngược mượt mà, chính xác theo thời gian thực và đảm bảo ghi nhận trạng thái phiên xuống DB mỗi khi reload trang.
+
+- [x] Xây dựng trang `src/app/timer/page.tsx` và các component con trong `src/components/timer/`:
+  - `TimerSettings.tsx`:
+    - Chọn 1 trong 3 chế độ: `Chỉ tập trung`, `Chỉ thư giãn`, `Cả tập trung & thư giãn`.
+    - Chọn mốc Tập trung (`25p`, `30p`, `45p`, `1 giờ (60p)`, `1 giờ 15p`, `1 giờ 30p`, `Tự chỉ định`).
+    - Chọn mốc Thư giãn (`5p`, `10p`, `15p`, `Tự chỉ định`).
+  - `TimerDisplay.tsx`:
+    - Đồng hồ đếm ngược hiển thị rõ giai đoạn hiện tại (Tập trung / Thư giãn), thanh/vòng tiến trình `%` trực quan, đếm theo `Date.now()` chống lệch giờ khi chuyển tab.
+    - Nút điều khiển: **Bắt đầu**, **Tạm dừng / Tiếp tục**, **Tua lùi (-X phút)**, **Tua nhanh (+X phút)**, ô tự chỉ định bước nhảy (mặc định `5 phút`), nút **Kết thúc sớm**.
+- [x] Xây dựng cơ chế lưu trạng thái khi reload (`src/hooks/useTimerSession.ts`):
+  - Nhấn Bắt đầu → gọi `POST /api/sessions`.
+  - Đồng bộ tiến độ định kỳ & khi Pause / Tua / Chuyển giai đoạn.
+  - Lắng nghe `pagehide` & `beforeunload`: nếu có phiên chưa kết thúc → gửi `navigator.sendBeacon('/api/sessions/:id/interrupt', ...)` và lưu bản dự phòng vào `localStorage`.
+  - Khi trang tải lại: kiểm tra `localStorage` để đồng bộ nốt nếu có phiên bị ngắt mạng trước đó, sau đó hiển thị thông báo ngắn về phiên vừa được ghi nhận và sẵn sàng cho phiên mới.
+- [x] **Test Phần 4**:
+  - `src/components/timer/__tests__/TimerPage.test.tsx`:
+    - Test chọn đủ 3 chế độ phiên và ẩn/hiện phần cài đặt thời gian tương ứng.
+    - Test chọn mốc thời gian có sẵn & nhập thời gian tự chỉ định.
+    - Test Tạm dừng / Tiếp tục, Tua nhanh / Tua lùi mặc định 5 phút và đổi bước nhảy tuỳ chỉnh.
+    - Test sự kiện `pagehide` / `beforeunload` kích hoạt `sendBeacon` gửi đúng payload `INCOMPLETE` kèm `%` hoàn thành từng phần.
+
+> ✅ Kết quả kiểm thử Phần 4: `npm run typecheck` (passed), `npm test` (10/10 files, 43/43 passed — bao gồm 7/7 tests trong `TimerPage.test.tsx`), `npm run build` (passed — Next.js 15.5.31, route `/timer` 10.4 kB).
+
+---
+
+### [x] Phần 5: Trang 2 – Bộ 2 Vòng quay ngẫu nhiên (`/wheel`) + CRUD tuỳ chọn + Tests
+**Mục tiêu**: Xây dựng bộ 2 vòng quay trực quan, mượt mà, có thể thêm/xoá tuỳ chọn Vòng quay 2 lưu bền vững vào Database.
+
+- [x] Xây dựng trang `src/app/wheel/page.tsx` và các component con trong `src/components/wheel/`:
+  - `SpinWheel.tsx`: Component vòng quay vẽ bằng SVG, hiệu ứng quay mượt (cubic-bezier deceleration), kim chỉ rõ ràng, công bố kết quả khi dừng.
+  - `WheelPageClient.tsx`:
+    - **Vòng quay 1**: Cố định 2 ô `Thắng lớn` / `Xung`.
+    - Logic điều kiện: Vòng quay 2 **ẩn hoàn toàn** cho đến khi Vòng quay 1 dừng vào `Thắng lớn`. Nếu quay lại Vòng 1 và vào `Xung`, ẩn lại Vòng quay 2 và hiển thị thông báo.
+    - **Vòng quay 2**: Hiển thị danh sách lựa chọn từ Database, cho phép quay nhận thưởng.
+  - `WheelOptionManager.tsx`: Form thêm lựa chọn mới + danh sách lựa chọn kèm nút xoá (đồng bộ trực tiếp qua API `/api/wheel-options`, tự giữ lại sau khi reload trang).
+- [x] **Test Phần 5**:
+  - `src/components/wheel/__tests__/WheelPage.test.tsx`:
+    - Kiểm tra mặc định Vòng quay 2 chưa xuất hiện.
+    - Kiểm tra khi Vòng quay 1 dừng ở `Xung` → Vòng quay 2 vẫn ẩn.
+    - Kiểm tra khi Vòng quay 1 dừng ở `Thắng lớn` → Vòng quay 2 xuất hiện với các tuỳ chọn lấy từ API.
+    - Kiểm tra thêm mới và xoá tuỳ chọn gọi đúng `POST`/`DELETE` API và cập nhật danh sách trên UI.
+
+> ✅ Kết quả kiểm thử Phần 5: `npm run typecheck` (passed), `npm test` (11/11 files, 47/47 passed — bao gồm 4/4 tests trong `WheelPage.test.tsx`), `npm run build` (passed — Next.js 15.5.31, route `/wheel` 6.71 kB, First Load JS 110 kB).
+
+---
+
+### [x] Phần 6: Trang 3 – Thống kê phiên theo Ngày / Tuần / Tháng / Năm (`/stats`) + Tests
+**Mục tiêu**: Hiển thị báo cáo trực quan và lịch sử chi tiết tất cả các phiên (cả hoàn thành lẫn chưa hoàn thành khi reload).
+
+- [x] Xây dựng trang `src/app/stats/page.tsx` và các component trong `src/components/stats/`:
+  - `PeriodFilter.tsx`: Dropdown (`<select>`) chọn mốc hiển thị: **Ngày**, **Tuần**, **Tháng**, **Năm** + nút lùi/tiến mốc thời gian (và nút quay về `Hiện tại`).
+  - `StatsSummaryCards.tsx`: Thẻ tổng quan (Tổng số phiên, Đã hoàn thành, Chưa hoàn thành, Tổng thời gian tập trung & thư giãn).
+  - `StatsChart.tsx`: Biểu đồ cột (Recharts) hiển thị thời gian/số phiên theo đơn vị của mốc đang chọn (kèm nút chuyển đổi `Thời gian (phút)` / `Số phiên`).
+  - `SessionHistoryList.tsx`: Bảng/danh sách chi tiết từng phiên — hiển thị rõ:
+    - Thời gian bắt đầu, chế độ phiên (`Chỉ tập trung` / `Chỉ thư giãn` / `Cả hai`).
+    - Trạng thái tổng (`Đã hoàn thành` / `Chưa hoàn thành`).
+    - Chi tiết từng phần: phần nào đã hoàn thành (`100%`), phần nào chưa hoàn thành và đạt bao nhiêu `%`.
+- [x] **Test Phần 6**:
+  - `src/components/stats/__tests__/StatsPage.test.tsx`:
+    - Kiểm tra dropdown có đủ 4 lựa chọn (`Ngày`, `Tuần`, `Tháng`, `Năm`) và gọi lại API đúng tham số `period` khi thay đổi (cùng điều hướng mốc trước/sau).
+    - Kiểm tra hiển thị chính xác chi tiết phiên `Đã hoàn thành` và `Chưa hoàn thành` (kèm `%` của từng phần Tập trung / Thư giãn).
+    - Kiểm tra trạng thái rỗng (chưa có phiên nào trong mốc chọn).
+    - Kiểm tra trạng thái lỗi API và nút `Thử lại`.
+
+> ✅ Kết quả kiểm thử Phần 6: `npm run typecheck` (passed), `npm test` (12/12 files, 51/51 passed — bao gồm 4/4 tests trong `StatsPage.test.tsx`), `npm run build` (passed — Next.js 15.5.31, route `/stats` 114 kB, First Load JS 221 kB).
+
+---
+
+### [x] Phần 7: Tích hợp tổng thể, Kiểm thử toàn dự án, Cấu hình Git & Render Deploy
+**Mục tiêu**: Đảm bảo toàn bộ ứng dụng chạy ổn định, vượt qua mọi test & build production, sẵn sàng đẩy lên Git và deploy lên Render kèm Render PostgreSQL.
+
+- [x] Tạo `render.yaml` (Render Blueprint):
+  - Khai báo `databases`: PostgreSQL (`focus-app-db`, region `singapore`, gói free).
+  - Khai báo `services`: Web Service (`focus-app`, Node.js, region `singapore`, `healthCheckPath: /timer`), gắn biến môi trường `DATABASE_URL` từ `focus-app-db`, `NODE_ENV=production`, `NODE_VERSION=22.18.0`.
+  - Build command tối ưu cho Render Free Tier: `npm ci --include=dev && npx prisma generate && npx prisma migrate deploy && npx prisma db seed && NODE_OPTIONS="--max-old-space-size=1024" npm run build`.
+  - Start command: `npm run start`.
+- [x] Tạo `README.md` hướng dẫn chạy local, chạy test, push Git và deploy lên Render (kèm lưu ý về giới hạn Free Tier của Render PostgreSQL).
+- [x] Kiểm tra và cập nhật `.gitignore` (loại trừ `.env`, `node_modules/`, `.next/`, `coverage/`, `*.tsbuildinfo`, `Thumbs.db`).
+- [x] Chạy toàn bộ bộ kiểm thử & kiểm tra chất lượng (kèm bài test `src/lib/__tests__/deployment-config.test.ts`):
+  - `npx prisma validate` (schema hợp lệ)
+  - `npm run typecheck` (TypeScript không lỗi)
+  - `npm test` (toàn bộ Unit, API, Component, Deployment config tests pass 100%)
+  - `npm run build` (Next.js production build pass không lỗi)
+- [x] Khởi tạo Git repository (`git init -b main`), kiểm tra `git status` sạch sẽ và commit bản đầu tiên cục bộ, sẵn sàng đẩy lên remote repo.
+
+> ✅ Kết quả kiểm thử Phần 7: `npx prisma validate` (passed — Prisma CLI 6.19.3), `npm run typecheck` (passed), `npm test` (13/13 files, 54/54 passed — bao gồm 3/3 tests trong `deployment-config.test.ts`), `npm run build` (passed — Next.js 15.5.31, 6 API routes `ƒ`, `/timer`, `/wheel`, `/stats` `○`). Git repo đã khởi tạo trên nhánh `main` và sẵn sàng push lên remote.

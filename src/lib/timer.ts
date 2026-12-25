@@ -1,0 +1,367 @@
+export type SessionMode = "FOCUS_ONLY" | "RELAX_ONLY" | "BOTH";
+
+export type SessionStatus = "IN_PROGRESS" | "COMPLETED" | "INCOMPLETE";
+
+export type PhaseStatus =
+  | "NOT_APPLICABLE"
+  | "PENDING"
+  | "IN_PROGRESS"
+  | "COMPLETED"
+  | "INCOMPLETE";
+
+export type ActivePhase = "FOCUS" | "RELAX" | null;
+
+export interface TimerPreset {
+  label: string;
+  minutes: number;
+  seconds: number;
+}
+
+export interface TimerState {
+  mode: SessionMode;
+  activePhase: ActivePhase;
+  focusDurationSec: number;
+  focusElapsedSec: number;
+  relaxDurationSec: number;
+  relaxElapsedSec: number;
+}
+
+export interface SeekResult {
+  state: TimerState;
+  phaseTransitioned: boolean;
+  isFinished: boolean;
+}
+
+export interface SessionProgressInput {
+  mode: SessionMode;
+  focusDurationSec: number;
+  focusElapsedSec: number;
+  relaxDurationSec: number;
+  relaxElapsedSec: number;
+  finalizeAs?: SessionStatus;
+}
+
+export interface SessionProgressSnapshot {
+  status: SessionStatus;
+  focusDurationSec: number;
+  focusElapsedSec: number;
+  focusStatus: PhaseStatus;
+  focusProgressPct: number;
+  relaxDurationSec: number;
+  relaxElapsedSec: number;
+  relaxStatus: PhaseStatus;
+  relaxProgressPct: number;
+}
+
+export const SESSION_MODES = ["FOCUS_ONLY", "RELAX_ONLY", "BOTH"] as const;
+
+export const FOCUS_PRESETS: readonly TimerPreset[] = [
+  { label: "25 phút", minutes: 25, seconds: 1500 },
+  { label: "30 phút", minutes: 30, seconds: 1800 },
+  { label: "45 phút", minutes: 45, seconds: 2700 },
+  { label: "1 giờ (60p)", minutes: 60, seconds: 3600 },
+  { label: "1 giờ 15p", minutes: 75, seconds: 4500 },
+  { label: "1 giờ 30p", minutes: 90, seconds: 5400 },
+] as const;
+
+export const RELAX_PRESETS: readonly TimerPreset[] = [
+  { label: "5 phút", minutes: 5, seconds: 300 },
+  { label: "10 phút", minutes: 10, seconds: 600 },
+  { label: "15 phút", minutes: 15, seconds: 900 },
+] as const;
+
+export const DEFAULT_STEP_MINUTES = 5;
+export const DEFAULT_STEP_SECONDS = DEFAULT_STEP_MINUTES * 60;
+export const MAX_DURATION_SEC = 21600;
+
+export function clamp(value: number, min: number, max: number): number {
+  if (min > max) {
+    return min;
+  }
+  return Math.min(Math.max(value, min), max);
+}
+
+export function roundPct(value: number): number {
+  if (!Number.isFinite(value)) {
+    return 0;
+  }
+  const rounded = Math.round(value * 10) / 10;
+  return clamp(rounded, 0, 100);
+}
+
+export function calculateProgressPct(
+  elapsedSec: number,
+  durationSec: number,
+): number {
+  if (!Number.isFinite(durationSec) || durationSec <= 0) {
+    return 0;
+  }
+  if (!Number.isFinite(elapsedSec) || elapsedSec <= 0) {
+    return 0;
+  }
+  if (elapsedSec >= durationSec) {
+    return 100;
+  }
+  return roundPct((clamp(elapsedSec, 0, durationSec) / durationSec) * 100);
+}
+
+export function formatSeconds(totalSec: number): string {
+  const safe = Number.isFinite(totalSec) ? Math.max(0, Math.floor(totalSec)) : 0;
+  const hours = Math.floor(safe / 3600);
+  const minutes = Math.floor((safe % 3600) / 60);
+  const seconds = safe % 60;
+  const mm = String(minutes).padStart(2, "0");
+  const ss = String(seconds).padStart(2, "0");
+
+  if (hours > 0) {
+    return `${hours}:${mm}:${ss}`;
+  }
+  return `${mm}:${ss}`;
+}
+
+function normalizeDuration(value: number): number {
+  if (!Number.isFinite(value)) {
+    return 0;
+  }
+  return Math.max(0, Math.round(value));
+}
+
+export function createInitialTimerState(
+  mode: SessionMode,
+  focusDurationSec: number,
+  relaxDurationSec: number,
+): TimerState {
+  const fDur = mode === "RELAX_ONLY" ? 0 : normalizeDuration(focusDurationSec);
+  const rDur = mode === "FOCUS_ONLY" ? 0 : normalizeDuration(relaxDurationSec);
+
+  let activePhase: ActivePhase = null;
+  if (mode === "FOCUS_ONLY") {
+    activePhase = fDur > 0 ? "FOCUS" : null;
+  } else if (mode === "RELAX_ONLY") {
+    activePhase = rDur > 0 ? "RELAX" : null;
+  } else if (fDur > 0) {
+    activePhase = "FOCUS";
+  } else if (rDur > 0) {
+    activePhase = "RELAX";
+  }
+
+  return {
+    mode,
+    activePhase,
+    focusDurationSec: fDur,
+    focusElapsedSec: 0,
+    relaxDurationSec: rDur,
+    relaxElapsedSec: 0,
+  };
+}
+
+export function seekTimer(state: TimerState, deltaSec: number): SeekResult {
+  if (state.activePhase === null || !Number.isFinite(deltaSec) || deltaSec === 0) {
+    return {
+      state,
+      phaseTransitioned: false,
+      isFinished: state.activePhase === null,
+    };
+  }
+
+  if (state.activePhase === "FOCUS") {
+    const next = state.focusElapsedSec + deltaSec;
+    if (deltaSec < 0) {
+      return {
+        state: {
+          ...state,
+          focusElapsedSec: clamp(next, 0, state.focusDurationSec),
+        },
+        phaseTransitioned: false,
+        isFinished: false,
+      };
+    }
+
+    if (next >= state.focusDurationSec) {
+      if (state.mode === "BOTH" && state.relaxDurationSec > 0) {
+        return {
+          state: {
+            ...state,
+            focusElapsedSec: state.focusDurationSec,
+            activePhase: "RELAX",
+          },
+          phaseTransitioned: true,
+          isFinished: false,
+        };
+      }
+
+      return {
+        state: {
+          ...state,
+          focusElapsedSec: state.focusDurationSec,
+          activePhase: null,
+        },
+        phaseTransitioned: false,
+        isFinished: true,
+      };
+    }
+
+    return {
+      state: {
+        ...state,
+        focusElapsedSec: next,
+      },
+      phaseTransitioned: false,
+      isFinished: false,
+    };
+  }
+
+  // activePhase === "RELAX"
+  const next = state.relaxElapsedSec + deltaSec;
+  if (deltaSec < 0) {
+    return {
+      state: {
+        ...state,
+        relaxElapsedSec: clamp(next, 0, state.relaxDurationSec),
+      },
+      phaseTransitioned: false,
+      isFinished: false,
+    };
+  }
+
+  if (next >= state.relaxDurationSec) {
+    return {
+      state: {
+        ...state,
+        relaxElapsedSec: state.relaxDurationSec,
+        activePhase: null,
+      },
+      phaseTransitioned: false,
+      isFinished: true,
+    };
+  }
+
+  return {
+    state: {
+      ...state,
+      relaxElapsedSec: next,
+    },
+    phaseTransitioned: false,
+    isFinished: false,
+  };
+}
+
+export function jumpTimer(
+  state: TimerState,
+  direction: "forward" | "backward",
+  stepMinutes: number = DEFAULT_STEP_MINUTES,
+): SeekResult {
+  if (!Number.isFinite(stepMinutes) || stepMinutes <= 0) {
+    return {
+      state,
+      phaseTransitioned: false,
+      isFinished: state.activePhase === null,
+    };
+  }
+
+  const deltaSec = Math.round(stepMinutes * 60) * (direction === "forward" ? 1 : -1);
+  return seekTimer(state, deltaSec);
+}
+
+export function evaluateSessionProgress(
+  input: SessionProgressInput,
+): SessionProgressSnapshot {
+  const { mode, finalizeAs } = input;
+  const focusApplicable = mode === "FOCUS_ONLY" || mode === "BOTH";
+  const relaxApplicable = mode === "RELAX_ONLY" || mode === "BOTH";
+
+  const focusDurationSec = focusApplicable
+    ? normalizeDuration(input.focusDurationSec)
+    : 0;
+  const relaxDurationSec = relaxApplicable
+    ? normalizeDuration(input.relaxDurationSec)
+    : 0;
+
+  const focusElapsedSec = focusApplicable
+    ? clamp(normalizeDuration(input.focusElapsedSec), 0, focusDurationSec)
+    : 0;
+  const relaxElapsedSec = relaxApplicable
+    ? clamp(normalizeDuration(input.relaxElapsedSec), 0, relaxDurationSec)
+    : 0;
+
+  const focusDone = focusApplicable && focusDurationSec > 0 && focusElapsedSec >= focusDurationSec;
+  const relaxDone = relaxApplicable && relaxDurationSec > 0 && relaxElapsedSec >= relaxDurationSec;
+
+  const allDone =
+    mode === "FOCUS_ONLY"
+      ? focusDone
+      : mode === "RELAX_ONLY"
+        ? relaxDone
+        : focusDone && relaxDone;
+
+  if (finalizeAs === "COMPLETED" || allDone) {
+    return {
+      status: "COMPLETED",
+      focusDurationSec,
+      focusElapsedSec: focusApplicable ? focusDurationSec : 0,
+      focusStatus: focusApplicable ? "COMPLETED" : "NOT_APPLICABLE",
+      focusProgressPct: focusApplicable ? 100 : 0,
+      relaxDurationSec,
+      relaxElapsedSec: relaxApplicable ? relaxDurationSec : 0,
+      relaxStatus: relaxApplicable ? "COMPLETED" : "NOT_APPLICABLE",
+      relaxProgressPct: relaxApplicable ? 100 : 0,
+    };
+  }
+
+  if (finalizeAs === "INCOMPLETE") {
+    return {
+      status: "INCOMPLETE",
+      focusDurationSec,
+      focusElapsedSec,
+      focusStatus: focusApplicable
+        ? focusDone
+          ? "COMPLETED"
+          : "INCOMPLETE"
+        : "NOT_APPLICABLE",
+      focusProgressPct: focusApplicable
+        ? calculateProgressPct(focusElapsedSec, focusDurationSec)
+        : 0,
+      relaxDurationSec,
+      relaxElapsedSec,
+      relaxStatus: relaxApplicable
+        ? relaxDone
+          ? "COMPLETED"
+          : "INCOMPLETE"
+        : "NOT_APPLICABLE",
+      relaxProgressPct: relaxApplicable
+        ? calculateProgressPct(relaxElapsedSec, relaxDurationSec)
+        : 0,
+    };
+  }
+
+  let focusStatus: PhaseStatus = "NOT_APPLICABLE";
+  let relaxStatus: PhaseStatus = "NOT_APPLICABLE";
+
+  if (mode === "FOCUS_ONLY") {
+    focusStatus = "IN_PROGRESS";
+  } else if (mode === "RELAX_ONLY") {
+    relaxStatus = "IN_PROGRESS";
+  } else if (focusDone) {
+    focusStatus = "COMPLETED";
+    relaxStatus = "IN_PROGRESS";
+  } else {
+    focusStatus = "IN_PROGRESS";
+    relaxStatus = "PENDING";
+  }
+
+  return {
+    status: "IN_PROGRESS",
+    focusDurationSec,
+    focusElapsedSec,
+    focusStatus,
+    focusProgressPct: focusApplicable
+      ? calculateProgressPct(focusElapsedSec, focusDurationSec)
+      : 0,
+    relaxDurationSec,
+    relaxElapsedSec,
+    relaxStatus,
+    relaxProgressPct: relaxApplicable
+      ? calculateProgressPct(relaxElapsedSec, relaxDurationSec)
+      : 0,
+  };
+}

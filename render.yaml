@@ -1,0 +1,25 @@
+databases:
+  - name: focus-app-db
+    databaseName: focus_app
+    user: focus_app_user
+    plan: free
+    region: singapore
+
+services:
+  - type: web
+    name: focus-app
+    runtime: node
+    plan: free
+    region: singapore
+    buildCommand: npm ci --include=dev && npx prisma generate && npx prisma migrate deploy && npx prisma db seed && NODE_OPTIONS="--max-old-space-size=1024" npm run build
+    startCommand: npm run start
+    healthCheckPath: /timer
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: NODE_VERSION
+        value: 22.18.0
+      - key: DATABASE_URL
+        fromDatabase:
+          name: focus-app-db
+          property: connectionString

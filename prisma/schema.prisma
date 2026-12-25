@@ -1,0 +1,60 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum SessionMode {
+  FOCUS_ONLY
+  RELAX_ONLY
+  BOTH
+}
+
+enum SessionStatus {
+  IN_PROGRESS
+  COMPLETED
+  INCOMPLETE
+}
+
+enum PhaseStatus {
+  NOT_APPLICABLE
+  PENDING
+  IN_PROGRESS
+  COMPLETED
+  INCOMPLETE
+}
+
+model FocusSession {
+  id               String        @id @default(cuid())
+  mode             SessionMode
+  status           SessionStatus @default(IN_PROGRESS)
+  focusDurationSec Int           @default(0) @map("focus_duration_sec")
+  focusElapsedSec  Int           @default(0) @map("focus_elapsed_sec")
+  focusStatus      PhaseStatus   @default(NOT_APPLICABLE) @map("focus_status")
+  focusProgressPct Float         @default(0) @map("focus_progress_pct")
+  relaxDurationSec Int           @default(0) @map("relax_duration_sec")
+  relaxElapsedSec  Int           @default(0) @map("relax_elapsed_sec")
+  relaxStatus      PhaseStatus   @default(NOT_APPLICABLE) @map("relax_status")
+  relaxProgressPct Float         @default(0) @map("relax_progress_pct")
+  startedAt        DateTime      @default(now()) @map("started_at")
+  endedAt          DateTime?     @map("ended_at")
+  createdAt        DateTime      @default(now()) @map("created_at")
+  updatedAt        DateTime      @updatedAt @map("updated_at")
+
+  @@index([startedAt])
+  @@index([status])
+  @@map("focus_sessions")
+}
+
+model WheelOption {
+  id        String   @id @default(cuid())
+  label     String   @unique
+  color     String
+  isDefault Boolean  @default(false) @map("is_default")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@map("wheel_options")
+}

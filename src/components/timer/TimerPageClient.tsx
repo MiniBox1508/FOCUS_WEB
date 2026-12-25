@@ -1,0 +1,150 @@
+"use client";
+
+import { useEffect, useRef } from "react";
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Info,
+  X,
+  XCircle,
+} from "lucide-react";
+import { formatSeconds } from "@/lib/timer";
+import { useTimerSession, type TimerNotice } from "@/hooks/useTimerSession";
+import { TimerSettings } from "./TimerSettings";
+import { TimerDisplay } from "./TimerDisplay";
+
+function getNoticeStyles(type: TimerNotice["type"]) {
+  switch (type) {
+    case "success":
+      return {
+        container: "border-emerald-200 bg-emerald-50 text-emerald-900",
+        icon: CheckCircle2,
+        iconClass: "text-emerald-600",
+      };
+    case "warning":
+      return {
+        container: "border-amber-200 bg-amber-50 text-amber-900",
+        icon: AlertTriangle,
+        iconClass: "text-amber-600",
+      };
+    case "error":
+      return {
+        container: "border-rose-200 bg-rose-50 text-rose-900",
+        icon: XCircle,
+        iconClass: "text-rose-600",
+      };
+    default:
+      return {
+        container: "border-indigo-200 bg-indigo-50 text-indigo-900",
+        icon: Info,
+        iconClass: "text-indigo-600",
+      };
+  }
+}
+
+export function TimerPageClient() {
+  const timer = useTimerSession();
+  const initialTitleRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (initialTitleRef.current === null) {
+      initialTitleRef.current = document.title;
+    }
+
+    if (timer.runStatus === "RUNNING" || timer.runStatus === "PAUSED") {
+      const phase =
+        timer.timerState.activePhase === "RELAX" ? "Thư giãn" : "Tập trung";
+      const prefix = timer.runStatus === "PAUSED" ? "[Tạm dừng] " : "";
+      document.title = `${prefix}${formatSeconds(timer.remainingSec)} • ${phase} — FocusApp`;
+    } else if (initialTitleRef.current) {
+      document.title = initialTitleRef.current;
+    }
+  }, [timer.remainingSec, timer.runStatus, timer.timerState.activePhase]);
+
+  useEffect(() => {
+    return () => {
+      if (initialTitleRef.current) {
+        document.title = initialTitleRef.current;
+      }
+    };
+  }, []);
+
+  const noticeStyles = timer.notice ? getNoticeStyles(timer.notice.type) : null;
+  const NoticeIcon = noticeStyles?.icon ?? null;
+
+  return (
+    <div className="space-y-6">
+      {timer.notice && noticeStyles && NoticeIcon && (
+        <div
+          role={timer.notice.type === "error" ? "alert" : "status"}
+          className={`flex items-start justify-between gap-3 rounded-2xl border px-4 py-3.5 shadow-sm ${noticeStyles.container}`}
+        >
+          <div className="flex items-start gap-3">
+            <NoticeIcon
+              className={`mt-0.5 h-5 w-5 shrink-0 ${noticeStyles.iconClass}`}
+              aria-hidden="true"
+            />
+            <div className="space-y-0.5">
+              <p className="text-sm font-semibold">{timer.notice.title}</p>
+              <p className="text-sm opacity-90">{timer.notice.message}</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={timer.dismissNotice}
+            aria-label="Đóng thông báo"
+            className="rounded-lg p-1 opacity-70 transition-opacity hover:opacity-100"
+          >
+            <X className="h-4 w-4" aria-hidden="true" />
+          </button>
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+        <div className="lg:col-span-5">
+          <TimerSettings
+            mode={timer.mode}
+            focusMinutes={timer.focusMinutes}
+            relaxMinutes={timer.relaxMinutes}
+            isFocusCustom={timer.isFocusCustom}
+            isRelaxCustom={timer.isRelaxCustom}
+            customFocusInput={timer.customFocusInput}
+            customRelaxInput={timer.customRelaxInput}
+            settingsError={timer.settingsError}
+            disabled={timer.isActiveSession}
+            onModeChange={timer.setMode}
+            onSelectFocusPreset={timer.selectFocusPreset}
+            onEnableFocusCustom={timer.enableFocusCustom}
+            onCustomFocusInputChange={timer.setCustomFocusInput}
+            onSelectRelaxPreset={timer.selectRelaxPreset}
+            onEnableRelaxCustom={timer.enableRelaxCustom}
+            onCustomRelaxInputChange={timer.setCustomRelaxInput}
+          />
+        </div>
+
+        <div className="lg:col-span-7">
+          <TimerDisplay
+            timerState={timer.timerState}
+            runStatus={timer.runStatus}
+            isActiveSession={timer.isActiveSession}
+            snapshot={timer.snapshot}
+            remainingSec={timer.remainingSec}
+            activePhaseDurationSec={timer.activePhaseDurationSec}
+            activePhaseElapsedSec={timer.activePhaseElapsedSec}
+            activePhasePct={timer.activePhasePct}
+            stepMinutes={timer.stepMinutes}
+            stepMinutesInput={timer.stepMinutesInput}
+            isStepValid={timer.isStepValid}
+            onStepMinutesInputChange={timer.setStepMinutesInput}
+            onStart={timer.startSession}
+            onPause={timer.pauseSession}
+            onResume={timer.resumeSession}
+            onJumpBackward={timer.jumpBackward}
+            onJumpForward={timer.jumpForward}
+            onEndEarly={timer.endSessionEarly}
+          />
+        </div>
+      </div>
+    </div>
+  );
+}
