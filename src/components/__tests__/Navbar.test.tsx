@@ -77,40 +77,130 @@ describe("Navbar", () => {
     );
   });
 
-  it("render nút bật/tắt âm thanh mặc định bật, lưu localStorage và gọi stopAllSounds khi tắt", () => {
+  it("ẩn thanh trượt âm lượng mặc định, mở popover khi bấm nút âm thanh và chỉnh âm lượng kéo thả", () => {
     mockedUsePathname.mockReturnValue("/timer");
     const stopAllSpy = vi
       .spyOn(soundModule, "stopAllSounds")
       .mockImplementation(() => {});
+    const setMasterVolumeSpy = vi
+      .spyOn(soundModule, "setMasterVolume")
+      .mockImplementation(() => {});
 
     render(<Navbar />);
 
-    const toggleButton = screen.getByRole("button", { name: "Tắt âm thanh" });
-    expect(toggleButton).toHaveAttribute("aria-pressed", "true");
+    // Mặc định ẩn hoàn toàn thanh trượt âm lượng
+    const soundButton = screen.getByRole("button", {
+      name: "Điều chỉnh âm thanh",
+    });
+    expect(soundButton).toHaveAttribute("aria-expanded", "false");
+    expect(
+      screen.queryByRole("slider", { name: "Âm lượng" }),
+    ).not.toBeInTheDocument();
 
-    fireEvent.click(toggleButton);
-    expect(toggleButton).toHaveAttribute("aria-pressed", "false");
-    expect(toggleButton).toHaveAccessibleName("Bật âm thanh");
+    // Bấm mở popover -> thấy slider ngang mặc định 80%
+    fireEvent.click(soundButton);
+    expect(soundButton).toHaveAttribute("aria-expanded", "true");
+    const slider = screen.getByRole("slider", { name: "Âm lượng" });
+    expect(slider).toHaveValue("80");
+    expect(screen.getByText("80%")).toBeInTheDocument();
+
+    // Kéo thanh âm lượng sang 45%
+    fireEvent.change(slider, { target: { value: "45" } });
+    expect(slider).toHaveValue("45");
+    expect(screen.getByText("45%")).toBeInTheDocument();
+    expect(setMasterVolumeSpy).toHaveBeenLastCalledWith(45);
+    expect(
+      window.localStorage.getItem(soundModule.SOUND_VOLUME_STORAGE_KEY),
+    ).toBe("45");
+
+    // Kéo về 0 -> tắt âm thanh & gọi stopAllSounds
+    fireEvent.change(slider, { target: { value: "0" } });
+    expect(slider).toHaveValue("0");
+    expect(screen.getByText("0%")).toBeInTheDocument();
     expect(
       window.localStorage.getItem(soundModule.SOUND_ENABLED_STORAGE_KEY),
     ).toBe("false");
     expect(stopAllSpy).toHaveBeenCalledTimes(1);
 
-    fireEvent.click(toggleButton);
-    expect(toggleButton).toHaveAttribute("aria-pressed", "true");
-    expect(toggleButton).toHaveAccessibleName("Tắt âm thanh");
+    // Kéo lên 60 -> tự động bật lại âm thanh
+    fireEvent.change(slider, { target: { value: "60" } });
+    expect(slider).toHaveValue("60");
+    expect(screen.getByText("60%")).toBeInTheDocument();
     expect(
       window.localStorage.getItem(soundModule.SOUND_ENABLED_STORAGE_KEY),
     ).toBe("true");
+    expect(setMasterVolumeSpy).toHaveBeenLastCalledWith(60);
+
+    // Nút tắt/bật nhanh trong popover giữ nguyên mức 60%
+    const muteToggle = screen.getByRole("button", { name: "Tắt âm thanh" });
+    fireEvent.click(muteToggle);
+    expect(muteToggle).toHaveAccessibleName("Bật âm thanh");
+    expect(slider).toHaveValue("0");
+    expect(stopAllSpy).toHaveBeenCalledTimes(2);
+
+    fireEvent.click(muteToggle);
+    expect(muteToggle).toHaveAccessibleName("Tắt âm thanh");
+    expect(slider).toHaveValue("60");
+    expect(setMasterVolumeSpy).toHaveBeenLastCalledWith(60);
   });
 
-  it("khôi phục trạng thái tắt âm từ localStorage khi tải lại", () => {
+  it("đóng popover khi bấm lại nút, click ra ngoài hoặc nhấn phím Escape", () => {
+    mockedUsePathname.mockReturnValue("/timer");
+    render(<Navbar />);
+
+    const soundButton = screen.getByRole("button", {
+      name: "Điều chỉnh âm thanh",
+    });
+
+    // Bấm mở rồi bấm lại để đóng
+    fireEvent.click(soundButton);
+    expect(
+      screen.getByRole("slider", { name: "Âm lượng" }),
+    ).toBeInTheDocument();
+    fireEvent.click(soundButton);
+    expect(
+      screen.queryByRole("slider", { name: "Âm lượng" }),
+    ).not.toBeInTheDocument();
+
+    // Bấm mở rồi click ra ngoài để đóng
+    fireEvent.click(soundButton);
+    expect(
+      screen.getByRole("slider", { name: "Âm lượng" }),
+    ).toBeInTheDocument();
+    fireEvent.mouseDown(document.body);
+    expect(
+      screen.queryByRole("slider", { name: "Âm lượng" }),
+    ).not.toBeInTheDocument();
+
+    // Bấm mở rồi nhấn Escape để đóng
+    fireEvent.click(soundButton);
+    expect(
+      screen.getByRole("slider", { name: "Âm lượng" }),
+    ).toBeInTheDocument();
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(
+      screen.queryByRole("slider", { name: "Âm lượng" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("khôi phục trạng thái tắt âm và mức âm lượng từ localStorage khi tải lại", () => {
     window.localStorage.setItem(soundModule.SOUND_ENABLED_STORAGE_KEY, "false");
+    window.localStorage.setItem(soundModule.SOUND_VOLUME_STORAGE_KEY, "35");
     mockedUsePathname.mockReturnValue("/wheel");
 
     render(<Navbar />);
 
-    const toggleButton = screen.getByRole("button", { name: "Bật âm thanh" });
-    expect(toggleButton).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(
+      screen.getByRole("button", { name: "Điều chỉnh âm thanh" }),
+    );
+    const muteToggle = screen.getByRole("button", { name: "Bật âm thanh" });
+    expect(muteToggle).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByRole("slider", { name: "Âm lượng" })).toHaveValue("0");
+
+    // Bật lại -> khôi phục mức âm lượng 35%
+    fireEvent.click(muteToggle);
+    expect(muteToggle).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("slider", { name: "Âm lượng" })).toHaveValue("35");
+    expect(screen.getByText("35%")).toBeInTheDocument();
   });
 });

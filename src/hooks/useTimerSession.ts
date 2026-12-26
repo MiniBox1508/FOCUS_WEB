@@ -415,7 +415,7 @@ export function useTimerSession(): UseTimerSessionReturn {
       runStatusRef.current = "COMPLETED";
       setTimerState(finalState);
       setRunStatus("COMPLETED");
-      soundRef.current.playSessionEnd("completed");
+      soundRef.current.playSessionEnd(finalState.mode, "completed");
 
       const snapshot = evaluateSessionProgress({
         mode: finalState.mode,
@@ -898,7 +898,7 @@ export function useTimerSession(): UseTimerSessionReturn {
     runStatusRef.current = "RUNNING";
     setTimerState(initialState);
     setRunStatus("RUNNING");
-    soundRef.current.playSessionStart();
+    soundRef.current.playSessionStart(mode);
 
     const startedAt = new Date().toISOString();
 
@@ -1127,7 +1127,7 @@ export function useTimerSession(): UseTimerSessionReturn {
     runStatusRef.current = "ENDED_EARLY";
     setTimerState(liveState);
     setRunStatus("ENDED_EARLY");
-    soundRef.current.playSessionEnd("early");
+    soundRef.current.playSessionEnd(liveState.mode, "early");
 
     const snap = evaluateSessionProgress({
       mode: liveState.mode,

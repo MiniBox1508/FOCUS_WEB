@@ -552,7 +552,10 @@ describe("WheelPage", () => {
     );
     await flushMicrotasks();
 
-    // Tắt âm trước khi quay
+    // Tắt âm trước khi quay (mở popover âm thanh rồi bấm tắt)
+    fireEvent.click(
+      screen.getByRole("button", { name: "Điều chỉnh âm thanh" }),
+    );
     fireEvent.click(screen.getByRole("button", { name: "Tắt âm thanh" }));
     expect(stopAllSpy).toHaveBeenCalledTimes(1);
 

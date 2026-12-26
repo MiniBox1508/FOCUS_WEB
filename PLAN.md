@@ -22,6 +22,7 @@
 - [x] **Phần 7**: Tích hợp tổng thể, Kiểm thử toàn dự án, Cấu hình Git & Render Deploy (`render.yaml`)
 - [x] **Phần 8**: Nâng cấp cơ chế Random vòng quay sang CSPRNG Unbiased (`crypto.getRandomValues` + Rejection Sampling) & Nhân bản đều tối thiểu 6 thành phần + Tests
 - [x] **Phần 9**: Hệ thống âm thanh thông báo & hiệu ứng (Web Audio API thuần) cho Phiên tập trung, 2 Vòng quay & Nút Tắt/Mở âm thanh + Tests
+- [x] **Phần 10**: Nâng cấp âm thanh phiên đa tầng (5s / 10s theo chế độ Tập trung & Thư giãn) & Thanh kéo thả chỉnh âm lượng ẩn sau nút Âm thanh + Tests
 
 ---
 
@@ -251,3 +252,36 @@
   - Xác nhận `npm run typecheck`, `npm test` và `npm run build` đều pass.
 
 > ✅ Kết quả kiểm thử Phần 9: `npm run typecheck` (passed), `npm test` (14/14 files, 73/73 passed — bao gồm 7/7 trong `sound.test.ts`, 6/6 trong `Navbar.test.tsx`, 10/10 trong `TimerPage.test.tsx`, 7/7 trong `WheelPage.test.tsx`), `npm run build` (passed — Next.js 15.5.31, `/timer` 10.1 kB / 115 kB, `/wheel` 6.54 kB / 112 kB, `/stats` 114 kB / 221 kB).
+
+---
+
+### [x] Phần 10: Nâng cấp âm thanh phiên đa tầng (5s / 10s) & Thanh chỉnh âm lượng trên Navbar
+**Mục tiêu**: Tái tạo toàn bộ âm thanh bắt đầu/chuyển giai đoạn/kết thúc phiên trên nền kiến trúc **Web Audio API thuần** hiện có (`src/lib/sound.ts`, `src/components/SoundProvider.tsx`, `src/hooks/useSound.ts`, `src/components/Navbar.tsx`, `src/hooks/useTimerSession.ts`) — không thêm thư viện ngoài, không cần file âm thanh tĩnh — với giai điệu đa tầng rõ ràng đúng thời lượng **5 giây / 10 giây** theo từng chế độ phiên, đồng thời bổ sung **thanh kéo thả âm lượng ngang** ẩn gọn sau nút âm thanh trên `Navbar`.
+
+- **Ma trận thời lượng & thiết kế âm sắc**:
+  - `BOTH` (Cả tập trung & thư giãn): Bắt đầu Tập trung = **`5s`** (giai điệu khởi động năng lượng), Kết thúc Tập trung / Bắt đầu Thư giãn = **`10s`** (2 chặng: `0–5s` chuông chúc mừng hoàn thành Tập trung + `5–10s` chuyển hòa âm mở đầu Thư giãn), Kết thúc Thư giãn = **`5s`** (chuỗi chuông ấm áp sáng rõ), Kết thúc sớm = gọn nhẹ (`1.2s`).
+  - `FOCUS_ONLY` (Chỉ tập trung): Bắt đầu Tập trung = **`5s`**, Kết thúc Tập trung = **`10s`** (2 hồi chuông chúc mừng + hợp âm kết thúc ngân vang), Kết thúc sớm = gọn nhẹ (`1.2s`).
+  - `RELAX_ONLY` (Chỉ thư giãn): Bắt đầu Thư giãn = **`5s`** (pad ấm Cmaj9 + chuông gió arpeggio), Kết thúc Thư giãn = **`10s`** (chuông đánh thức tăng dần độ sáng), Kết thúc sớm = gọn nhẹ (`1.2s`).
+- [x] Nâng cấp Sound Engine (`src/lib/sound.ts`):
+  - Thêm `masterGain` (`GainNode` duy nhất nối ra `ctx.destination`) điều chỉnh âm lượng real-time (`setTargetAtTime`) cho cả âm phiên lẫn 2 vòng quay.
+  - Lưu trữ mức âm lượng (`0..100`, mặc định `80`) qua `localStorage` (`focus_app_sound_volume_v1`) với `clampSoundVolume`, `readSoundVolumeFromStorage`, `writeSoundVolumeToStorage`, `setMasterVolume`, `getMasterVolume`.
+  - Tách riêng nhóm stopper `sessionStoppers` / `effectStoppers` và thêm `stopSessionSounds()` để chống chồng âm khi phát cue phiên mới lúc cue cũ chưa chạy hết.
+  - Mở rộng bộ tổng hợp âm đa tầng (`scheduleTone` hỗ trợ `lowpassHz` qua `BiquadFilterNode` kèm fallback, `scheduleBellNote`, `scheduleWarmPad`), cập nhật `playSessionStartSound(mode)`, `playPhaseTransitionSound()`, `playSessionEndSound(mode, variant)` đúng thời lượng `5s` / `10s` / `1.2s`.
+- [x] Mở rộng `SoundProvider` (`src/components/SoundProvider.tsx`) & tích hợp `useSound`:
+  - Bổ sung state `volume` (`0..100`), `setVolume(next)`, đồng bộ `localStorage`, tự bật âm khi kéo `> 0` và tắt tiếng khi kéo về `0`, giữ nguyên mức âm lượng cũ khi bật/tắt nhanh qua `toggleSound()`.
+  - Cập nhật chữ ký `playSessionStart(mode)` và `playSessionEnd(mode, variant)` trong `UseSoundReturn`.
+- [x] Cập nhật `Navbar` (`src/components/Navbar.tsx`):
+  - Thanh kéo thả âm lượng ngang (`<input type="range" min={0} max={100} />`) **ẩn mặc định** sau nút Âm thanh (icon tự đổi `VolumeX` / `Volume1` / `Volume2`).
+  - Khi bấm nút Âm thanh → mở/đóng popover chứa thanh kéo thả ngang, nhãn `%` và nút Bật/Tắt nhanh; tự đóng khi bấm lại nút, click ra ngoài hoặc nhấn `Escape`.
+- [x] Tích hợp truyền `mode` trong `src/hooks/useTimerSession.ts`:
+  - `startSession`: `soundRef.current.playSessionStart(mode)`.
+  - `finalizeCompleted`: `soundRef.current.playSessionEnd(finalState.mode, "completed")`.
+  - `endSessionEarly`: `soundRef.current.playSessionEnd(liveState.mode, "early")`.
+- [x] **Test Phần 10**:
+  - `src/lib/__tests__/sound.test.ts`: Kiểm tra chính xác thời lượng `5s` / `10s` / `1.2s` cho từng chế độ, chống chồng âm, `masterGain` real-time và đọc/ghi/clamp `localStorage`.
+  - `src/components/__tests__/Navbar.test.tsx`: Kiểm tra popover ẩn mặc định, mở/đóng (toggle, click ngoài, `Escape`), kéo thả thanh trượt âm lượng, tự bật/tắt khi kéo qua `0`, nút tắt/bật nhanh và khôi phục từ `localStorage`.
+  - `src/components/timer/__tests__/TimerPage.test.tsx`: Kiểm tra truyền đúng `mode` (`BOTH`, `FOCUS_ONLY`, `RELAX_ONLY`) và chặn âm khi tắt tiếng / kéo về `0` qua popover mới.
+  - `src/components/wheel/__tests__/WheelPage.test.tsx`: Cập nhật luồng bấm mở popover âm thanh trước khi tắt/bật tiếng.
+  - Xác nhận `npm run typecheck`, `npm test` và `npm run build` đều pass.
+
+> ✅ Kết quả kiểm thử Phần 10: `npm run typecheck` (passed), `npm test` (14/14 files, 80/80 passed — bao gồm 13/13 trong `sound.test.ts`, 7/7 trong `Navbar.test.tsx`, 10/10 trong `TimerPage.test.tsx`, 7/7 trong `WheelPage.test.tsx`), `npm run build` (passed — Next.js 15.5.31, `/timer` 10.9 kB / 117 kB, `/wheel` 7.3 kB / 114 kB, `/stats` 114 kB / 221 kB).

@@ -462,6 +462,7 @@ describe("TimerPage", () => {
     fireEvent.click(screen.getByRole("button", { name: "Bắt đầu" }));
     await flushMicrotasks();
     expect(startSpy).toHaveBeenCalledTimes(1);
+    expect(startSpy).toHaveBeenLastCalledWith("BOTH");
 
     const stepInput = screen.getByLabelText("Bước nhảy (phút)");
     fireEvent.change(stepInput, { target: { value: "25" } });
@@ -474,12 +475,13 @@ describe("TimerPage", () => {
     fireEvent.click(screen.getByRole("button", { name: "Tua nhanh (+5 phút)" }));
     await flushMicrotasks();
     expect(endSpy).toHaveBeenCalledTimes(1);
-    expect(endSpy).toHaveBeenLastCalledWith("completed");
+    expect(endSpy).toHaveBeenLastCalledWith("BOTH", "completed");
 
     // Phiên 2: tự động chuyển pha theo đồng hồ thật (advanceTimersByTime) rồi kết thúc sớm
     fireEvent.click(screen.getByRole("button", { name: "Bắt đầu" }));
     await flushMicrotasks();
     expect(startSpy).toHaveBeenCalledTimes(2);
+    expect(startSpy).toHaveBeenLastCalledWith("BOTH");
 
     act(() => {
       vi.advanceTimersByTime(25 * 60 * 1000);
@@ -489,7 +491,27 @@ describe("TimerPage", () => {
     fireEvent.click(screen.getByRole("button", { name: "Kết thúc sớm" }));
     await flushMicrotasks();
     expect(endSpy).toHaveBeenCalledTimes(2);
-    expect(endSpy).toHaveBeenLastCalledWith("early");
+    expect(endSpy).toHaveBeenLastCalledWith("BOTH", "early");
+
+    // Phiên 3: FOCUS_ONLY -> bắt đầu & hoàn thành truyền đúng mode FOCUS_ONLY
+    fireEvent.click(screen.getByRole("radio", { name: /Chỉ tập trung/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Bắt đầu" }));
+    await flushMicrotasks();
+    expect(startSpy).toHaveBeenLastCalledWith("FOCUS_ONLY");
+    act(() => {
+      vi.advanceTimersByTime(25 * 60 * 1000);
+    });
+    expect(endSpy).toHaveBeenLastCalledWith("FOCUS_ONLY", "completed");
+
+    // Phiên 4: RELAX_ONLY -> bắt đầu & hoàn thành truyền đúng mode RELAX_ONLY
+    fireEvent.click(screen.getByRole("radio", { name: /Chỉ thư giãn/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Bắt đầu" }));
+    await flushMicrotasks();
+    expect(startSpy).toHaveBeenLastCalledWith("RELAX_ONLY");
+    act(() => {
+      vi.advanceTimersByTime(5 * 60 * 1000);
+    });
+    expect(endSpy).toHaveBeenLastCalledWith("RELAX_ONLY", "completed");
   });
 
   it("không phát âm thanh khi khôi phục phiên bị gián đoạn từ localStorage", async () => {
@@ -554,6 +576,9 @@ describe("TimerPage", () => {
       </SoundProvider>,
     );
 
+    fireEvent.click(
+      screen.getByRole("button", { name: "Điều chỉnh âm thanh" }),
+    );
     fireEvent.click(screen.getByRole("button", { name: "Tắt âm thanh" }));
 
     fireEvent.click(screen.getByRole("button", { name: "Bắt đầu" }));
@@ -565,6 +590,14 @@ describe("TimerPage", () => {
     await flushMicrotasks();
 
     fireEvent.click(screen.getByRole("button", { name: "Kết thúc sớm" }));
+    await flushMicrotasks();
+
+    // Bật lại rồi kéo slider về 0 cũng chặn toàn bộ âm thanh
+    fireEvent.click(screen.getByRole("button", { name: "Bật âm thanh" }));
+    fireEvent.change(screen.getByRole("slider", { name: "Âm lượng" }), {
+      target: { value: "0" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Bắt đầu" }));
     await flushMicrotasks();
 
     expect(startSpy).not.toHaveBeenCalled();
