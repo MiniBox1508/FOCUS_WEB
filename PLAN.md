@@ -422,3 +422,29 @@
 - **Phần B — Cấu hình thủ công trên Cloudflare & Render**:
   - [ ] Thêm hostname `focus-app-113r.onrender.com` vào Cloudflare Turnstile widget.
   - [ ] Thêm các biến bí mật vào Render Dashboard (`focus-app` → Environment) và bấm **Manual Deploy → Clear build cache & deploy**.
+
+
+### Phần 12.2: Fix Treo Gửi Email (SMTP Timeout / Render Free) & Tạo Trang Thông Báo Kiểm Tra Email (`/check-email`)
+- **Nguyên nhân gốc đã xác định**:
+  1. Render Free chặn toàn bộ kết nối outbound tới cổng SMTP (`25`, `465`, `587`), trong khi `sendViaSmtp()` trong `src/lib/mailer.ts` không cấu hình timeout (`nodemailer` mặc định treo tới `120s`–`600s`). Do `POST /api/auth/register` tạo `User` trong DB trước rồi `await sendVerificationEmail(...)`, request bị treo cứng khiến nút Đăng ký quay tròn mãi dù tài khoản đã xuất hiện trên trang Admin (`Chưa xác thực email`).
+  2. `fetch` gọi Resend API trong `mailer.ts` và `fetch` ở client (`RegisterForm.tsx`) đều chưa có timeout.
+  3. Khi gửi mail thất bại (`502`) sau khi tạo user, API chưa trả kèm `code` / `email` nên UI không hiển thị nút gửi lại mail xác thực.
+  4. Màn hình *"Kiểm tra hộp thư của bạn"* hiện chỉ là state nội bộ trong `/register`, chưa có route `/check-email` độc lập (dễ mất trạng thái khi reload).
+- **Quyết định đã chốt**: Triển khai cả Phần A (Hướng 2: dùng **Resend HTTP API** trên Render, giữ SMTP có timeout cho môi trường hỗ trợ SMTP) và Phần B (tạo trang `/check-email` riêng).
+- **Kế hoạch triển khai**:
+  - [x] **Phần A — Mailer Timeout, Hỗ trợ Render Free & Chuẩn hoá API Register**:
+    - [x] `src/lib/mailer.ts`: thêm các hằng timeout (`RESEND_TIMEOUT_MS = 10_000`, `SMTP_CONNECTION_TIMEOUT_MS = 8_000`, `SMTP_GREETING_TIMEOUT_MS = 8_000`, `SMTP_SOCKET_TIMEOUT_MS = 10_000`), dùng `AbortController` cho `fetch` Resend, thêm cờ `SMTP_ENABLED` và tự bỏ qua SMTP khi `RENDER=true` và đã có `RESEND_API_KEY`, log lỗi rõ theo từng provider.
+    - [x] `src/app/api/auth/register/route.ts`: trả status `502` kèm `code: "EMAIL_SEND_FAILED"` và `email` khi gửi mail lỗi sau khi tạo user.
+    - [x] `render.yaml` & `.env.example`: bổ sung `SMTP_ENABLED` (`value: "false"` trên `render.yaml`, `"true"` kèm ghi chú trên `.env.example`), giữ nguyên toàn bộ các key hiện có.
+  - [x] **Phần B — Tạo trang `/check-email`, cập nhật `RegisterForm` & `middleware.ts`**:
+    - [x] Tạo `src/components/auth/CheckEmailClient.tsx` hỗ trợ 4 trạng thái (`sent`, `failed`, `pending`, truy cập trực tiếp không có `email`), tích hợp `TurnstileWidget`, đếm ngược 60s, `AbortController` timeout 20s cho `/api/auth/resend-verification`.
+    - [x] Tạo `src/app/check-email/page.tsx` (`dynamic = "force-dynamic"`, truyền `turnstileSiteKey` runtime).
+    - [x] Cập nhật `src/components/auth/RegisterForm.tsx`: thêm timeout 20s cho `/api/auth/register`, điều hướng sang `/check-email?email=...&status=sent|failed`, hiển thị link sang `/check-email?...&status=pending` khi `EMAIL_NOT_VERIFIED`, loại bỏ UI kiểm tra mail nội bộ trùng lặp.
+    - [x] Cập nhật `src/middleware.ts`: thêm `"/check-email"` vào `AUTH_ENTRY_PATHS` và `config.matcher`.
+  - [x] **Kiểm thử & Hoàn tất**:
+    - [x] Bổ sung tests trong `src/lib/__tests__/mailer.test.ts`, `src/app/api/__tests__/auth.test.ts`, `src/components/auth/__tests__/AuthPages.test.tsx`.
+    - [x] Chạy `npm run typecheck`, `npm test`, `npm run build`, ghi nhận kết quả vào `PLAN.md`, rồi commit và push lên `focus-web main`.
+
+> ✅ Kết quả kiểm thử Phần 12.2: `npm run typecheck` (passed), `npm test` (25/25 files, 142/142 passed — bao gồm 5/5 trong `mailer.test.ts`, 6/6 trong `auth.test.ts`, 10/10 trong `AuthPages.test.tsx`, 3/3 trong `deployment-config.test.ts`), `npm run build` (passed — Next.js 15.5.31, route `/check-email` 5.01 kB / 112 kB, Middleware 39.5 kB).
+- **Lưu ý thủ công trên Render Dashboard**:
+  - Đảm bảo đã cấu hình `RESEND_API_KEY` và `RESEND_FROM` (sử dụng domain đã xác minh trên Resend nếu cần gửi tới mọi email), cùng `SMTP_ENABLED=false` (hoặc xoá `SMTP_USER` / `SMTP_PASS`).

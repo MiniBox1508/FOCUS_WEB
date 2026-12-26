@@ -16,21 +16,38 @@ export interface SendEmailResult {
   failoverUsed: boolean;
 }
 
+export const RESEND_TIMEOUT_MS = 10_000;
+export const SMTP_CONNECTION_TIMEOUT_MS = 8_000;
+export const SMTP_GREETING_TIMEOUT_MS = 8_000;
+export const SMTP_SOCKET_TIMEOUT_MS = 10_000;
+
 const ROUND_ROBIN_KEY = "mailer:rr:index";
 let inMemoryRoundRobinIndex = 0;
 
 function getConfiguredProviders(): Array<"resend" | "smtp"> {
   const providers: Array<"resend" | "smtp"> = [];
 
-  if (readCleanEnv("RESEND_API_KEY")) {
+  const hasResend = Boolean(readCleanEnv("RESEND_API_KEY"));
+  if (hasResend) {
     providers.push("resend");
   }
 
-  if (
+  const hasSmtpCreds = Boolean(
     readCleanEnv("SMTP_HOST") &&
-    readCleanEnv("SMTP_USER") &&
-    readCleanEnv("SMTP_PASS")
-  ) {
+      readCleanEnv("SMTP_USER") &&
+      readCleanEnv("SMTP_PASS"),
+  );
+  const smtpEnabledRaw = readCleanEnv("SMTP_ENABLED").toLowerCase();
+  const isRender = readCleanEnv("RENDER").toLowerCase() === "true";
+
+  const shouldEnableSmtp =
+    smtpEnabledRaw === "false" || smtpEnabledRaw === "0"
+      ? false
+      : smtpEnabledRaw === "true" || smtpEnabledRaw === "1"
+        ? true
+        : !(hasResend && isRender);
+
+  if (shouldEnableSmtp && hasSmtpCreds) {
     providers.push("smtp");
   }
 
@@ -85,20 +102,34 @@ async function sendViaResend(message: EmailMessage): Promise<void> {
     readCleanEnv("EMAIL_FROM") ||
     "FocusApp <onboarding@resend.dev>";
 
-  const response = await fetch("https://api.resend.com/emails", {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      from,
-      to: [message.to],
-      subject: message.subject,
-      html: message.html,
-      text: message.text,
-    }),
-  });
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), RESEND_TIMEOUT_MS);
+
+  let response: Response;
+  try {
+    response = await fetch("https://api.resend.com/emails", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        from,
+        to: [message.to],
+        subject: message.subject,
+        html: message.html,
+        text: message.text,
+      }),
+      signal: controller.signal,
+    });
+  } catch (error) {
+    if (error instanceof Error && error.name === "AbortError") {
+      throw new Error(`Resend API timed out after ${RESEND_TIMEOUT_MS}ms`);
+    }
+    throw error;
+  } finally {
+    clearTimeout(timeoutId);
+  }
 
   if (!response.ok) {
     const body = await response.text().catch(() => "");
@@ -126,6 +157,9 @@ async function sendViaSmtp(message: EmailMessage): Promise<void> {
     port,
     secure,
     auth: { user, pass },
+    connectionTimeout: SMTP_CONNECTION_TIMEOUT_MS,
+    greetingTimeout: SMTP_GREETING_TIMEOUT_MS,
+    socketTimeout: SMTP_SOCKET_TIMEOUT_MS,
   });
 
   await transporter.sendMail({
@@ -179,6 +213,7 @@ export async function sendEmail(message: EmailMessage): Promise<SendEmailResult>
       return { provider, failoverUsed: idx > 0 };
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
+      console.error(`[Mailer] Provider "${provider}" failed:`, detail);
       errors.push(`${provider}: ${detail}`);
     }
   }

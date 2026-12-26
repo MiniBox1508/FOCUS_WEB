@@ -1,27 +1,24 @@
 "use client";
 
-import { useEffect, useState, type FormEvent } from "react";
+import { useState, type FormEvent } from "react";
 import Link from "next/link";
-import {
-  AlertCircle,
-  CheckCircle2,
-  Eye,
-  EyeOff,
-  Loader2,
-  MailCheck,
-  UserPlus,
-} from "lucide-react";
+import { useRouter } from "next/navigation";
+import { AlertCircle, Eye, EyeOff, Loader2, UserPlus } from "lucide-react";
 import {
   ALLOWED_EMAIL_SUMMARY,
   normalizeAndValidateEmail,
 } from "@/lib/email-policy";
 import { TurnstileWidget } from "./TurnstileWidget";
 
+const REGISTER_TIMEOUT_MS = 20_000;
+
 export interface RegisterFormProps {
   turnstileSiteKey?: string;
 }
 
 export function RegisterForm({ turnstileSiteKey }: RegisterFormProps) {
+  const router = useRouter();
+
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
@@ -33,26 +30,15 @@ export function RegisterForm({ turnstileSiteKey }: RegisterFormProps) {
 
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [registeredEmail, setRegisteredEmail] = useState<string | null>(null);
-
-  const [resendCooldown, setResendCooldown] = useState(0);
-  const [isResending, setIsResending] = useState(false);
-  const [resendNotice, setResendNotice] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (resendCooldown <= 0) {
-      return;
-    }
-    const timer = window.setInterval(() => {
-      setResendCooldown((prev) => (prev <= 1 ? 0 : prev - 1));
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, [resendCooldown]);
+  const [checkEmailLink, setCheckEmailLink] = useState<{
+    href: string;
+    label: string;
+  } | null>(null);
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setError(null);
-    setResendNotice(null);
+    setCheckEmailLink(null);
 
     const emailCheck = normalizeAndValidateEmail(email);
     if (!emailCheck.ok) {
@@ -71,6 +57,12 @@ export function RegisterForm({ turnstileSiteKey }: RegisterFormProps) {
     }
 
     setIsSubmitting(true);
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(
+      () => controller.abort(),
+      REGISTER_TIMEOUT_MS,
+    );
+
     try {
       const response = await fetch("/api/auth/register", {
         method: "POST",
@@ -82,6 +74,7 @@ export function RegisterForm({ turnstileSiteKey }: RegisterFormProps) {
           turnstileToken,
           website,
         }),
+        signal: controller.signal,
       });
 
       const data = (await response.json().catch(() => null)) as {
@@ -94,123 +87,49 @@ export function RegisterForm({ turnstileSiteKey }: RegisterFormProps) {
       setTurnstileResetKey((prev) => prev + 1);
 
       if (!response.ok) {
-        if (data?.code === "EMAIL_NOT_VERIFIED") {
-          setRegisteredEmail(data.email ?? emailCheck.email);
+        const targetEmail = data?.email ?? emailCheck.email;
+
+        if (data?.code === "EMAIL_SEND_FAILED") {
+          router.push(
+            `/check-email?email=${encodeURIComponent(targetEmail)}&status=failed`,
+          );
+          return;
         }
+
+        if (data?.code === "EMAIL_NOT_VERIFIED") {
+          setCheckEmailLink({
+            href: `/check-email?email=${encodeURIComponent(targetEmail)}&status=pending`,
+            label: "Đi tới trang gửi lại email xác thực",
+          });
+        }
+
         setError(
           data?.error ?? "Không thể đăng ký tài khoản. Vui lòng thử lại.",
         );
         return;
       }
 
-      setRegisteredEmail(data?.email ?? emailCheck.email);
-      setResendCooldown(60);
-    } catch {
-      setError("Không thể kết nối máy chủ. Vui lòng thử lại.");
+      const targetEmail = data?.email ?? emailCheck.email;
+      router.push(
+        `/check-email?email=${encodeURIComponent(targetEmail)}&status=sent`,
+      );
+    } catch (err) {
+      if (err instanceof Error && err.name === "AbortError") {
+        setError(
+          "Yêu cầu đăng ký quá thời gian chờ. Nếu tài khoản đã được tạo, bạn có thể chuyển sang trang kiểm tra email để gửi lại liên kết xác thực.",
+        );
+        setCheckEmailLink({
+          href: `/check-email?email=${encodeURIComponent(emailCheck.email)}&status=failed`,
+          label: "Kiểm tra & gửi lại email xác thực",
+        });
+      } else {
+        setError("Không thể kết nối máy chủ. Vui lòng thử lại.");
+      }
     } finally {
+      window.clearTimeout(timeoutId);
       setIsSubmitting(false);
     }
   };
-
-  const handleResend = async () => {
-    if (!registeredEmail || isResending || resendCooldown > 0) {
-      return;
-    }
-
-    setIsResending(true);
-    setError(null);
-    setResendNotice(null);
-
-    try {
-      const response = await fetch("/api/auth/resend-verification", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          email: registeredEmail,
-          turnstileToken,
-          website,
-        }),
-      });
-      const data = (await response.json().catch(() => null)) as {
-        message?: string;
-        error?: string;
-      } | null;
-
-      setTurnstileResetKey((prev) => prev + 1);
-
-      if (!response.ok) {
-        setError(data?.error ?? "Không thể gửi lại email xác thực.");
-        return;
-      }
-
-      setResendNotice(
-        data?.message ?? "Đã gửi lại email xác thực. Vui lòng kiểm tra hộp thư.",
-      );
-      setResendCooldown(60);
-    } catch {
-      setError("Không thể kết nối máy chủ để gửi lại email xác thực.");
-    } finally {
-      setIsResending(false);
-    }
-  };
-
-  if (registeredEmail && !error) {
-    return (
-      <div className="mx-auto w-full max-w-md space-y-5 rounded-2xl border border-slate-200 bg-white p-6 text-center shadow-sm sm:p-8">
-        <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-emerald-50 text-emerald-600">
-          <MailCheck className="h-6 w-6" aria-hidden="true" />
-        </div>
-        <div className="space-y-2">
-          <h1 className="text-2xl font-bold text-slate-900">
-            Kiểm tra hộp thư của bạn
-          </h1>
-          <p className="text-sm text-slate-600">
-            Chúng tôi đã gửi liên kết xác thực tới{" "}
-            <strong className="text-slate-900">{registeredEmail}</strong>. Liên
-            kết có hiệu lực trong 30 phút.
-          </p>
-        </div>
-
-        {resendNotice && (
-          <div
-            role="status"
-            className="flex items-start gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-left text-xs text-emerald-800"
-          >
-            <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
-            <span>{resendNotice}</span>
-          </div>
-        )}
-
-        <TurnstileWidget
-          siteKey={turnstileSiteKey}
-          onTokenChange={setTurnstileToken}
-          resetKey={turnstileResetKey}
-        />
-
-        <div className="space-y-2.5">
-          <button
-            type="button"
-            onClick={() => void handleResend()}
-            disabled={isResending || resendCooldown > 0}
-            className="w-full rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-60"
-          >
-            {isResending
-              ? "Đang gửi lại..."
-              : resendCooldown > 0
-                ? `Gửi lại email xác thực (${resendCooldown}s)`
-                : "Gửi lại email xác thực"}
-          </button>
-
-          <Link
-            href="/login"
-            className="block w-full rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-indigo-700"
-          >
-            Đến trang đăng nhập
-          </Link>
-        </div>
-      </div>
-    );
-  }
 
   return (
     <div className="mx-auto w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-sm sm:p-8">
@@ -228,8 +147,22 @@ export function RegisterForm({ turnstileSiteKey }: RegisterFormProps) {
           role="alert"
           className="mb-4 flex items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-3 text-sm text-rose-800"
         >
-          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" aria-hidden="true" />
+          <AlertCircle
+            className="mt-0.5 h-4 w-4 shrink-0 text-rose-600"
+            aria-hidden="true"
+          />
           <p>{error}</p>
+        </div>
+      )}
+
+      {checkEmailLink && (
+        <div className="mb-4">
+          <Link
+            href={checkEmailLink.href}
+            className="block w-full rounded-xl border border-amber-300 bg-amber-50 px-4 py-2.5 text-center text-xs font-semibold text-amber-900 transition-colors hover:bg-amber-100"
+          >
+            {checkEmailLink.label}
+          </Link>
         </div>
       )}
 
@@ -352,23 +285,6 @@ export function RegisterForm({ turnstileSiteKey }: RegisterFormProps) {
           )}
         </button>
       </form>
-
-      {registeredEmail && error && (
-        <div className="mt-4">
-          <button
-            type="button"
-            onClick={() => void handleResend()}
-            disabled={isResending || resendCooldown > 0}
-            className="w-full rounded-xl border border-amber-300 bg-amber-50 px-4 py-2 text-xs font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-60"
-          >
-            {isResending
-              ? "Đang gửi lại..."
-              : resendCooldown > 0
-                ? `Gửi lại email xác thực (${resendCooldown}s)`
-                : "Gửi lại email xác thực cho email này"}
-          </button>
-        </div>
-      )}
 
       <p className="mt-6 text-center text-sm text-slate-600">
         Đã có tài khoản?{" "}

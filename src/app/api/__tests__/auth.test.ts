@@ -637,4 +637,38 @@ describe("auth API routes", () => {
 
     expect(lastStatus).toBe(429);
   });
+
+  it("returns 502 with EMAIL_SEND_FAILED and email when sending verification email fails after user creation", async () => {
+    mockSendVerificationEmail.mockRejectedValueOnce(new Error("SMTP timed out"));
+
+    const res = await registerPost(
+      new Request("http://localhost:3000/api/auth/register", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-forwarded-for": "7.7.7.7",
+        },
+        body: JSON.stringify({
+          email: "mailfail@gmail.com",
+          password: "Password123!",
+          confirmPassword: "Password123!",
+        }),
+      }),
+    );
+
+    expect(res.status).toBe(502);
+    const body = (await res.json()) as {
+      code?: string;
+      email?: string;
+      error?: string;
+    };
+    expect(body.code).toBe("EMAIL_SEND_FAILED");
+    expect(body.email).toBe("mailfail@gmail.com");
+
+    const savedUser = Array.from(usersStore.values()).find(
+      (user) => user.email === "mailfail@gmail.com",
+    );
+    expect(savedUser).toBeDefined();
+    expect(savedUser?.emailVerifiedAt).toBeNull();
+  });
 });

@@ -33,6 +33,8 @@ services:
         sync: false
       - key: RESEND_FROM
         sync: false
+      - key: SMTP_ENABLED
+        value: "false"
       - key: SMTP_HOST
         value: smtp.gmail.com
       - key: SMTP_PORT

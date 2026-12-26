@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { CheckEmailClient } from "../CheckEmailClient";
 import { ForgotPasswordForm } from "../ForgotPasswordForm";
 import { LoginForm } from "../LoginForm";
 import { RegisterForm } from "../RegisterForm";
@@ -75,6 +76,176 @@ describe("Auth UI forms", () => {
     expect(
       await screen.findByText(/Chỉ chấp nhận email Gmail, Outlook, Yahoo/i),
     ).toBeInTheDocument();
+  });
+
+  it("redirects RegisterForm to /check-email?status=sent on successful registration", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(
+          JSON.stringify({
+            ok: true,
+            email: "newuser@gmail.com",
+          }),
+          { status: 201 },
+        ),
+      ),
+    );
+
+    render(<RegisterForm />);
+    fireEvent.change(screen.getByLabelText("Email"), {
+      target: { value: "newuser@gmail.com" },
+    });
+    fireEvent.change(screen.getByLabelText("Mật khẩu"), {
+      target: { value: "Password123!" },
+    });
+    fireEvent.change(screen.getByLabelText("Xác nhận mật khẩu"), {
+      target: { value: "Password123!" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Đăng ký" }));
+
+    await waitFor(() => {
+      expect(mockPush).toHaveBeenCalledWith(
+        "/check-email?email=newuser%40gmail.com&status=sent",
+      );
+    });
+  });
+
+  it("redirects RegisterForm to /check-email?status=failed when email sending fails with EMAIL_SEND_FAILED", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(
+          JSON.stringify({
+            code: "EMAIL_SEND_FAILED",
+            email: "failmail@gmail.com",
+            error: "Không thể gửi email xác thực lúc này.",
+          }),
+          { status: 502 },
+        ),
+      ),
+    );
+
+    render(<RegisterForm />);
+    fireEvent.change(screen.getByLabelText("Email"), {
+      target: { value: "failmail@gmail.com" },
+    });
+    fireEvent.change(screen.getByLabelText("Mật khẩu"), {
+      target: { value: "Password123!" },
+    });
+    fireEvent.change(screen.getByLabelText("Xác nhận mật khẩu"), {
+      target: { value: "Password123!" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Đăng ký" }));
+
+    await waitFor(() => {
+      expect(mockPush).toHaveBeenCalledWith(
+        "/check-email?email=failmail%40gmail.com&status=failed",
+      );
+    });
+  });
+
+  it("renders CheckEmailClient sent state with email and 60s resend cooldown", () => {
+    mockSearchParams = new URLSearchParams(
+      "email=newuser%40gmail.com&status=sent",
+    );
+
+    render(<CheckEmailClient />);
+
+    expect(
+      screen.getByRole("heading", { name: "Kiểm tra hộp thư của bạn" }),
+    ).toBeInTheDocument();
+    expect(screen.getByText("newuser@gmail.com")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: /Gửi lại email xác thực \(60s\)/i }),
+    ).toBeDisabled();
+  });
+
+  it("renders CheckEmailClient failed state and allows immediate resend", async () => {
+    mockSearchParams = new URLSearchParams(
+      "email=failmail%40gmail.com&status=failed",
+    );
+
+    const mockFetch = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          ok: true,
+          message: "Đã gửi lại email xác thực mới.",
+        }),
+        { status: 200 },
+      ),
+    );
+    vi.stubGlobal("fetch", mockFetch);
+
+    render(<CheckEmailClient />);
+
+    expect(
+      screen.getByRole("heading", {
+        name: /Tài khoản đã được tạo — chưa gửi được email/i,
+      }),
+    ).toBeInTheDocument();
+
+    const resendBtn = screen.getByRole("button", {
+      name: "Gửi lại email xác thực",
+    });
+    expect(resendBtn).not.toBeDisabled();
+    fireEvent.click(resendBtn);
+
+    expect(
+      await screen.findByText("Đã gửi lại email xác thực mới."),
+    ).toBeInTheDocument();
+    expect(mockFetch).toHaveBeenCalledWith(
+      "/api/auth/resend-verification",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({
+          email: "failmail@gmail.com",
+          turnstileToken: "",
+        }),
+      }),
+    );
+  });
+
+  it("renders CheckEmailClient resend form when accessed without email query param", async () => {
+    mockSearchParams = new URLSearchParams();
+
+    const mockFetch = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          ok: true,
+          message: "Đã gửi lại liên kết xác thực.",
+        }),
+        { status: 200 },
+      ),
+    );
+    vi.stubGlobal("fetch", mockFetch);
+
+    render(<CheckEmailClient />);
+
+    expect(
+      screen.getByRole("heading", { name: "Gửi lại email xác thực" }),
+    ).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("Email đã đăng ký"), {
+      target: { value: "direct@gmail.com" },
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Gửi lại email xác thực" }),
+    );
+
+    expect(
+      await screen.findByText("Đã gửi lại liên kết xác thực."),
+    ).toBeInTheDocument();
+    expect(mockFetch).toHaveBeenCalledWith(
+      "/api/auth/resend-verification",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({
+          email: "direct@gmail.com",
+          turnstileToken: "",
+        }),
+      }),
+    );
   });
 
   it("renders ForgotPasswordForm and displays success confirmation", async () => {

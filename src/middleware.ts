@@ -4,6 +4,7 @@ import { AUTH_COOKIE_NAME, verifyAuthToken } from "@/lib/jwt";
 const AUTH_ENTRY_PATHS = [
   "/login",
   "/register",
+  "/check-email",
   "/forgot-password",
   "/reset-password",
 ];
@@ -62,6 +63,7 @@ export const config = {
     "/stats/:path*",
     "/login",
     "/register",
+    "/check-email",
     "/forgot-password",
     "/reset-password",
   ],

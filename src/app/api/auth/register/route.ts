@@ -208,9 +208,14 @@ export async function POST(request: Request) {
     });
   } catch (error) {
     console.error("Failed to send verification email:", error);
-    return errorResponse(
-      "Tài khoản đã được tạo nhưng không thể gửi email xác thực lúc này. Vui lòng thử gửi lại sau.",
-      502,
+    return NextResponse.json(
+      {
+        error:
+          "Tài khoản đã được tạo nhưng không thể gửi email xác thực lúc này. Vui lòng thử gửi lại sau.",
+        code: "EMAIL_SEND_FAILED",
+        email: emailCheck.email,
+      },
+      { status: 502 },
     );
   }
 
