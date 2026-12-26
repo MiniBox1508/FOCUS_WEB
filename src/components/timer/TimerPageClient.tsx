@@ -55,11 +55,21 @@ export function TimerPageClient() {
       const phase =
         timer.timerState.activePhase === "RELAX" ? "Thư giãn" : "Tập trung";
       const prefix = timer.runStatus === "PAUSED" ? "[Tạm dừng] " : "";
-      document.title = `${prefix}${formatSeconds(timer.remainingSec)} • ${phase} — FocusApp`;
+      const queueSuffix =
+        timer.activeQueue.length > 1
+          ? ` (${timer.currentQueueIndex + 1}/${timer.activeQueue.length})`
+          : "";
+      document.title = `${prefix}${formatSeconds(timer.remainingSec)} • ${phase}${queueSuffix} — FocusApp`;
     } else if (initialTitleRef.current) {
       document.title = initialTitleRef.current;
     }
-  }, [timer.remainingSec, timer.runStatus, timer.timerState.activePhase]);
+  }, [
+    timer.activeQueue.length,
+    timer.currentQueueIndex,
+    timer.remainingSec,
+    timer.runStatus,
+    timer.timerState.activePhase,
+  ]);
 
   useEffect(() => {
     return () => {
@@ -103,22 +113,23 @@ export function TimerPageClient() {
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         <div className="lg:col-span-5">
           <TimerSettings
-            mode={timer.mode}
-            focusMinutes={timer.focusMinutes}
-            relaxMinutes={timer.relaxMinutes}
-            isFocusCustom={timer.isFocusCustom}
-            isRelaxCustom={timer.isRelaxCustom}
-            customFocusInput={timer.customFocusInput}
-            customRelaxInput={timer.customRelaxInput}
+            draftSessions={timer.draftSessions}
+            expandedSessionId={timer.expandedSessionId}
             settingsError={timer.settingsError}
             disabled={timer.isActiveSession}
-            onModeChange={timer.setMode}
-            onSelectFocusPreset={timer.selectFocusPreset}
-            onEnableFocusCustom={timer.enableFocusCustom}
-            onCustomFocusInputChange={timer.setCustomFocusInput}
-            onSelectRelaxPreset={timer.selectRelaxPreset}
-            onEnableRelaxCustom={timer.enableRelaxCustom}
-            onCustomRelaxInputChange={timer.setCustomRelaxInput}
+            onAddSession={timer.addSession}
+            onRemoveSession={timer.removeSession}
+            onToggleExpand={timer.selectSessionForEdit}
+            onConfirmSession={timer.confirmSessionConfig}
+            onModeChange={timer.updateSessionMode}
+            onSelectFocusPreset={timer.selectSessionFocusPreset}
+            onEnableFocusCustom={timer.enableSessionFocusCustom}
+            onCustomFocusInputChange={timer.setSessionCustomFocusInput}
+            onSelectRelaxPreset={timer.selectSessionRelaxPreset}
+            onEnableRelaxCustom={timer.enableSessionRelaxCustom}
+            onCustomRelaxInputChange={timer.setSessionCustomRelaxInput}
+            onToggleCopyFromPrevious={timer.toggleCopyFromPrevious}
+            onReorderSessions={timer.reorderSessions}
           />
         </div>
 
@@ -132,6 +143,8 @@ export function TimerPageClient() {
             activePhaseDurationSec={timer.activePhaseDurationSec}
             activePhaseElapsedSec={timer.activePhaseElapsedSec}
             activePhasePct={timer.activePhasePct}
+            activeQueue={timer.activeQueue}
+            currentQueueIndex={timer.currentQueueIndex}
             stepMinutes={timer.stepMinutes}
             stepMinutesInput={timer.stepMinutesInput}
             isStepValid={timer.isStepValid}

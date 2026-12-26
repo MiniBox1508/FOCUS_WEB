@@ -4,22 +4,34 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSound } from "@/hooks/useSound";
 import {
   DEFAULT_STEP_MINUTES,
+  MAX_BATCH_SESSIONS,
   MAX_DURATION_SEC,
+  applyCopyFromPrevious,
   calculateProgressPct,
+  createDefaultSessionDraft,
   createInitialTimerState,
   evaluateSessionProgress,
   jumpTimer,
+  parseTimerMinutesValue,
+  reorderSessionDrafts,
+  syncCopiedSessions,
+  validateSessionDrafts,
+  validateSingleSessionDraft,
   type PhaseStatus,
+  type QueueItemRuntimeStatus,
+  type SessionDraftItem,
   type SessionMode,
   type SessionProgressSnapshot,
   type TimerState,
 } from "@/lib/timer";
 
 export const PENDING_INTERRUPT_STORAGE_KEY = "focus_app_pending_interrupt_v1";
+export const SESSION_QUEUE_DRAFT_STORAGE_KEY = "focus_app_session_queue_draft_v1";
 export const HEARTBEAT_INTERVAL_MS = 15_000;
 export const TICK_INTERVAL_MS = 250;
 export const MAX_DURATION_MINUTES = MAX_DURATION_SEC / 60;
 const MAX_STEP_MINUTES = 180;
+const INITIAL_DRAFT_ID = "draft-1";
 
 export type TimerRunStatus =
   | "IDLE"
@@ -48,6 +60,23 @@ export interface PendingInterruptRecord {
   relaxProgressPct: number;
   endedAt: string;
   beaconSent: boolean;
+  batchOrder?: number | null;
+  batchSize?: number | null;
+}
+
+export interface ActiveQueueItem {
+  id: string;
+  mode: SessionMode;
+  focusDurationSec: number;
+  relaxDurationSec: number;
+  status: QueueItemRuntimeStatus;
+}
+
+interface FinalizedRunPayload {
+  focusElapsedSec: number;
+  relaxElapsedSec: number;
+  status: "COMPLETED" | "INCOMPLETE";
+  endedAt: string;
 }
 
 interface RunningClockAnchor {
@@ -227,16 +256,30 @@ export function buildProgressSummary(record: {
   return parts.join(" • ");
 }
 
-function parseMinutesValue(raw: string, max: number): number | null {
-  const trimmed = raw.trim();
-  if (trimmed === "") {
-    return null;
+function isValidSessionMode(value: unknown): value is SessionMode {
+  return value === "FOCUS_ONLY" || value === "RELAX_ONLY" || value === "BOTH";
+}
+
+function isValidSessionDraftItem(value: unknown): value is SessionDraftItem {
+  if (!value || typeof value !== "object") {
+    return false;
   }
-  const num = Number(trimmed);
-  if (!Number.isFinite(num) || num < 1 || num > max) {
-    return null;
-  }
-  return num;
+  const item = value as Record<string, unknown>;
+  return (
+    typeof item.id === "string" &&
+    item.id.trim() !== "" &&
+    isValidSessionMode(item.mode) &&
+    typeof item.focusMinutes === "number" &&
+    Number.isFinite(item.focusMinutes) &&
+    typeof item.relaxMinutes === "number" &&
+    Number.isFinite(item.relaxMinutes) &&
+    typeof item.isFocusCustom === "boolean" &&
+    typeof item.isRelaxCustom === "boolean" &&
+    typeof item.customFocusInput === "string" &&
+    typeof item.customRelaxInput === "string" &&
+    typeof item.isConfigured === "boolean" &&
+    typeof item.copyFromPrevious === "boolean"
+  );
 }
 
 function isValidPendingInterruptRecord(
@@ -247,9 +290,7 @@ function isValidPendingInterruptRecord(
   }
   const record = value as Record<string, unknown>;
   return (
-    (record.mode === "FOCUS_ONLY" ||
-      record.mode === "RELAX_ONLY" ||
-      record.mode === "BOTH") &&
+    isValidSessionMode(record.mode) &&
     record.status === "INCOMPLETE" &&
     typeof record.focusDurationSec === "number" &&
     typeof record.focusElapsedSec === "number" &&
@@ -264,29 +305,55 @@ function isValidPendingInterruptRecord(
   );
 }
 
-const DEFAULT_FOCUS_MINUTES = 25;
-const DEFAULT_RELAX_MINUTES = 5;
+function createBatchId(): string {
+  if (
+    typeof globalThis.crypto !== "undefined" &&
+    typeof globalThis.crypto.randomUUID === "function"
+  ) {
+    return globalThis.crypto.randomUUID();
+  }
+  return `batch-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function createPreviewStateFromDraft(draft: SessionDraftItem): TimerState {
+  const effectiveFocus = draft.isFocusCustom
+    ? parseTimerMinutesValue(draft.customFocusInput, MAX_DURATION_MINUTES) ??
+      draft.focusMinutes
+    : draft.focusMinutes;
+  const effectiveRelax = draft.isRelaxCustom
+    ? parseTimerMinutesValue(draft.customRelaxInput, MAX_DURATION_MINUTES) ??
+      draft.relaxMinutes
+    : draft.relaxMinutes;
+
+  return createInitialTimerState(
+    draft.mode,
+    Math.round(effectiveFocus * 60),
+    Math.round(effectiveRelax * 60),
+  );
+}
+
+function createInitialDraftList(): SessionDraftItem[] {
+  return [createDefaultSessionDraft("BOTH", INITIAL_DRAFT_ID)];
+}
 
 export interface UseTimerSessionReturn {
-  // Settings
-  mode: SessionMode;
-  focusMinutes: number;
-  relaxMinutes: number;
-  isFocusCustom: boolean;
-  isRelaxCustom: boolean;
-  customFocusInput: string;
-  customRelaxInput: string;
+  // Draft queue settings
+  draftSessions: SessionDraftItem[];
+  expandedSessionId: string | null;
   stepMinutesInput: string;
   stepMinutes: number;
   isStepValid: boolean;
   settingsError: string | null;
 
-  // Runtime
+  // Runtime & active queue
   runStatus: TimerRunStatus;
   isActiveSession: boolean;
   timerState: TimerState;
   sessionId: string | null;
   notice: TimerNotice | null;
+  activeQueue: ActiveQueueItem[];
+  currentQueueIndex: number;
+  activeBatchId: string | null;
 
   // Derived display values
   snapshot: SessionProgressSnapshot;
@@ -295,14 +362,20 @@ export interface UseTimerSessionReturn {
   activePhaseElapsedSec: number;
   activePhasePct: number;
 
-  // Setting actions
-  setMode: (nextMode: SessionMode) => void;
-  selectFocusPreset: (minutes: number) => void;
-  enableFocusCustom: () => void;
-  setCustomFocusInput: (value: string) => void;
-  selectRelaxPreset: (minutes: number) => void;
-  enableRelaxCustom: () => void;
-  setCustomRelaxInput: (value: string) => void;
+  // Draft setting actions
+  addSession: (mode: SessionMode) => void;
+  removeSession: (id: string) => void;
+  selectSessionForEdit: (id: string) => void;
+  confirmSessionConfig: (id: string) => void;
+  updateSessionMode: (id: string, nextMode: SessionMode) => void;
+  selectSessionFocusPreset: (id: string, minutes: number) => void;
+  enableSessionFocusCustom: (id: string) => void;
+  setSessionCustomFocusInput: (id: string, value: string) => void;
+  selectSessionRelaxPreset: (id: string, minutes: number) => void;
+  enableSessionRelaxCustom: (id: string) => void;
+  setSessionCustomRelaxInput: (id: string, value: string) => void;
+  toggleCopyFromPrevious: (id: string, checked: boolean) => void;
+  reorderSessions: (fromIndex: number, toIndex: number) => void;
   setStepMinutesInput: (value: string) => void;
   dismissNotice: () => void;
 
@@ -316,16 +389,11 @@ export interface UseTimerSessionReturn {
 }
 
 export function useTimerSession(): UseTimerSessionReturn {
-  const [mode, setModeState] = useState<SessionMode>("BOTH");
-  const [focusMinutes, setFocusMinutes] = useState<number>(DEFAULT_FOCUS_MINUTES);
-  const [relaxMinutes, setRelaxMinutes] = useState<number>(DEFAULT_RELAX_MINUTES);
-  const [isFocusCustom, setIsFocusCustom] = useState<boolean>(false);
-  const [isRelaxCustom, setIsRelaxCustom] = useState<boolean>(false);
-  const [customFocusInput, setCustomFocusInputState] = useState<string>(
-    String(DEFAULT_FOCUS_MINUTES),
+  const [draftSessions, setDraftSessions] = useState<SessionDraftItem[]>(
+    createInitialDraftList,
   );
-  const [customRelaxInput, setCustomRelaxInputState] = useState<string>(
-    String(DEFAULT_RELAX_MINUTES),
+  const [expandedSessionId, setExpandedSessionId] = useState<string | null>(
+    INITIAL_DRAFT_ID,
   );
   const [stepMinutesInput, setStepMinutesInput] = useState<string>(
     String(DEFAULT_STEP_MINUTES),
@@ -334,18 +402,20 @@ export function useTimerSession(): UseTimerSessionReturn {
 
   const [runStatus, setRunStatus] = useState<TimerRunStatus>("IDLE");
   const [timerState, setTimerState] = useState<TimerState>(() =>
-    createInitialTimerState(
-      "BOTH",
-      DEFAULT_FOCUS_MINUTES * 60,
-      DEFAULT_RELAX_MINUTES * 60,
-    ),
+    createPreviewStateFromDraft(createDefaultSessionDraft("BOTH", INITIAL_DRAFT_ID)),
   );
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [notice, setNotice] = useState<TimerNotice | null>(null);
+  const [activeQueue, setActiveQueue] = useState<ActiveQueueItem[]>([]);
+  const [currentQueueIndex, setCurrentQueueIndex] = useState<number>(0);
+  const [activeBatchId, setActiveBatchId] = useState<string | null>(null);
 
   const isActiveSession = runStatus === "RUNNING" || runStatus === "PAUSED";
 
-  const parsedStepMinutes = parseMinutesValue(stepMinutesInput, MAX_STEP_MINUTES);
+  const parsedStepMinutes = parseTimerMinutesValue(
+    stepMinutesInput,
+    MAX_STEP_MINUTES,
+  );
   const isStepValid = parsedStepMinutes !== null;
   const stepMinutes = parsedStepMinutes ?? DEFAULT_STEP_MINUTES;
 
@@ -356,17 +426,31 @@ export function useTimerSession(): UseTimerSessionReturn {
     soundRef.current = sound;
   }, [sound]);
 
-  // Refs to prevent stale closures in intervals and page exit handlers
+  // Refs to prevent stale closures in intervals, async responses and page exit handlers
+  const draftSessionsRef = useRef<SessionDraftItem[]>(draftSessions);
+  const draftIdCounterRef = useRef<number>(2);
+  const hasHydratedDraftsRef = useRef<boolean>(false);
+
   const timerStateRef = useRef<TimerState>(timerState);
   const runStatusRef = useRef<TimerRunStatus>(runStatus);
   const sessionIdRef = useRef<string | null>(sessionId);
+  const activeQueueRef = useRef<ActiveQueueItem[]>(activeQueue);
+  const currentQueueIndexRef = useRef<number>(currentQueueIndex);
+  const activeBatchIdRef = useRef<string | null>(activeBatchId);
   const clockRef = useRef<RunningClockAnchor | null>(null);
   const interruptDispatchedRef = useRef<boolean>(false);
   const lastSyncedRef = useRef<{ focusElapsedSec: number; relaxElapsedSec: number }>({
     focusElapsedSec: 0,
     relaxElapsedSec: 0,
   });
-  const sessionVersionRef = useRef<number>(0);
+  const activeRunTokenRef = useRef<number>(0);
+  const finalizedRunTokensRef = useRef<Map<number, FinalizedRunPayload>>(
+    new Map(),
+  );
+
+  useEffect(() => {
+    draftSessionsRef.current = draftSessions;
+  }, [draftSessions]);
 
   useEffect(() => {
     timerStateRef.current = timerState;
@@ -380,6 +464,117 @@ export function useTimerSession(): UseTimerSessionReturn {
     sessionIdRef.current = sessionId;
   }, [sessionId]);
 
+  useEffect(() => {
+    activeQueueRef.current = activeQueue;
+  }, [activeQueue]);
+
+  useEffect(() => {
+    currentQueueIndexRef.current = currentQueueIndex;
+  }, [currentQueueIndex]);
+
+  useEffect(() => {
+    activeBatchIdRef.current = activeBatchId;
+  }, [activeBatchId]);
+
+  const nextDraftId = useCallback((existing: readonly SessionDraftItem[]) => {
+    const existingIds = new Set(existing.map((item) => item.id));
+    let candidate = `draft-${draftIdCounterRef.current++}`;
+    while (existingIds.has(candidate)) {
+      candidate = `draft-${draftIdCounterRef.current++}`;
+    }
+    return candidate;
+  }, []);
+
+  const syncPreviewToFirstDraft = useCallback(
+    (items: readonly SessionDraftItem[]) => {
+      const first = items[0];
+      if (!first) {
+        return;
+      }
+      if (
+        runStatusRef.current === "RUNNING" ||
+        runStatusRef.current === "PAUSED"
+      ) {
+        return;
+      }
+      if (
+        runStatusRef.current === "COMPLETED" ||
+        runStatusRef.current === "ENDED_EARLY"
+      ) {
+        runStatusRef.current = "IDLE";
+        setRunStatus("IDLE");
+      }
+      const nextState = createPreviewStateFromDraft(first);
+      timerStateRef.current = nextState;
+      setTimerState(nextState);
+    },
+    [],
+  );
+
+  // Restore saved draft queue from localStorage after mount
+  useEffect(() => {
+    let raw: string | null = null;
+    try {
+      raw = window.localStorage.getItem(SESSION_QUEUE_DRAFT_STORAGE_KEY);
+    } catch {
+      hasHydratedDraftsRef.current = true;
+      return;
+    }
+
+    if (raw) {
+      try {
+        const parsed: unknown = JSON.parse(raw);
+        if (
+          Array.isArray(parsed) &&
+          parsed.length >= 1 &&
+          parsed.length <= MAX_BATCH_SESSIONS &&
+          parsed.every(isValidSessionDraftItem)
+        ) {
+          const restored = syncCopiedSessions(parsed, MAX_DURATION_MINUTES);
+          draftSessionsRef.current = restored;
+          setDraftSessions(restored);
+
+          // Advance id sequence past any numeric draft-N IDs
+          let maxSeq = 1;
+          for (const item of restored) {
+            const match = /^draft-(\d+)$/.exec(item.id);
+            if (match) {
+              maxSeq = Math.max(maxSeq, Number(match[1]));
+            }
+          }
+          draftIdCounterRef.current = maxSeq + 1;
+
+          const firstUnconfigured = restored.find((item) => !item.isConfigured);
+          setExpandedSessionId(
+            restored.length === 1
+              ? restored[0].id
+              : firstUnconfigured?.id ?? null,
+          );
+          syncPreviewToFirstDraft(restored);
+        }
+      } catch {
+        // Ignore corrupted draft payload
+      }
+    }
+
+    hasHydratedDraftsRef.current = true;
+  }, [syncPreviewToFirstDraft]);
+
+  // Persist draft queue changes to localStorage
+  useEffect(() => {
+    if (!hasHydratedDraftsRef.current) {
+      return;
+    }
+    try {
+      window.localStorage.setItem(
+        SESSION_QUEUE_DRAFT_STORAGE_KEY,
+        JSON.stringify(draftSessions),
+      );
+    } catch {
+      // Ignore storage quota / privacy errors
+    }
+  }, [draftSessions]);
+
   const patchSession = useCallback(
     async (
       id: string,
@@ -391,10 +586,12 @@ export function useTimerSession(): UseTimerSessionReturn {
       },
     ) => {
       try {
-        lastSyncedRef.current = {
-          focusElapsedSec: payload.focusElapsedSec,
-          relaxElapsedSec: payload.relaxElapsedSec,
-        };
+        if (payload.status === "IN_PROGRESS") {
+          lastSyncedRef.current = {
+            focusElapsedSec: payload.focusElapsedSec,
+            relaxElapsedSec: payload.relaxElapsedSec,
+          };
+        }
         await fetch(`/api/sessions/${id}`, {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
@@ -407,15 +604,140 @@ export function useTimerSession(): UseTimerSessionReturn {
     [],
   );
 
+  const startQueueItem = useCallback(
+    (index: number, queue: ActiveQueueItem[], batchId: string | null) => {
+      const target = queue[index];
+      if (!target) {
+        return;
+      }
+
+      const initialState = createInitialTimerState(
+        target.mode,
+        target.focusDurationSec,
+        target.relaxDurationSec,
+      );
+      if (initialState.activePhase === null) {
+        return;
+      }
+
+      const updatedQueue = queue.map((item, i) =>
+        i === index ? { ...item, status: "RUNNING" as const } : item,
+      );
+
+      activeRunTokenRef.current += 1;
+      const runToken = activeRunTokenRef.current;
+
+      interruptDispatchedRef.current = false;
+      activeQueueRef.current = updatedQueue;
+      currentQueueIndexRef.current = index;
+      activeBatchIdRef.current = batchId;
+      setActiveQueue(updatedQueue);
+      setCurrentQueueIndex(index);
+      setActiveBatchId(batchId);
+
+      sessionIdRef.current = null;
+      setSessionId(null);
+
+      clockRef.current = {
+        phase: initialState.activePhase,
+        baseElapsedSec: 0,
+        anchorMs: Date.now(),
+      };
+      lastSyncedRef.current = { focusElapsedSec: 0, relaxElapsedSec: 0 };
+
+      timerStateRef.current = initialState;
+      runStatusRef.current = "RUNNING";
+      setTimerState(initialState);
+      setRunStatus("RUNNING");
+
+      soundRef.current.playSessionStart(target.mode);
+
+      const startedAt = new Date().toISOString();
+      const postBody: Record<string, unknown> = {
+        mode: target.mode,
+        focusDurationSec: initialState.focusDurationSec,
+        relaxDurationSec: initialState.relaxDurationSec,
+        startedAt,
+      };
+      if (batchId && updatedQueue.length > 1) {
+        postBody.batchId = batchId;
+        postBody.batchOrder = index + 1;
+        postBody.batchSize = updatedQueue.length;
+      }
+
+      void (async () => {
+        try {
+          const res = await fetch("/api/sessions", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(postBody),
+          });
+
+          if (!res.ok) {
+            throw new Error(`HTTP ${res.status}`);
+          }
+
+          const data = (await res.json()) as { session?: { id?: string } };
+          const createdId = data.session?.id;
+          if (!createdId) {
+            return;
+          }
+
+          const finalized = finalizedRunTokensRef.current.get(runToken);
+          if (finalized) {
+            finalizedRunTokensRef.current.delete(runToken);
+            await patchSession(createdId, finalized);
+            return;
+          }
+
+          if (activeRunTokenRef.current !== runToken) {
+            return;
+          }
+
+          sessionIdRef.current = createdId;
+          setSessionId(createdId);
+
+          const currentStatus = runStatusRef.current;
+          const latestState =
+            currentStatus === "RUNNING"
+              ? computeStateAtTime(
+                  timerStateRef.current,
+                  clockRef.current,
+                  Date.now(),
+                ).state
+              : timerStateRef.current;
+
+          if (
+            latestState.focusElapsedSec > 0 ||
+            latestState.relaxElapsedSec > 0
+          ) {
+            await patchSession(createdId, {
+              focusElapsedSec: latestState.focusElapsedSec,
+              relaxElapsedSec: latestState.relaxElapsedSec,
+              status: "IN_PROGRESS",
+            });
+          }
+        } catch {
+          if (activeRunTokenRef.current === runToken) {
+            setNotice({
+              type: "warning",
+              title: "Không thể đồng bộ phiên lên máy chủ",
+              message:
+                "Bộ đếm vẫn tiếp tục chạy cục bộ. Vui lòng kiểm tra kết nối cơ sở dữ liệu nếu cần lưu lịch sử.",
+            });
+          }
+        }
+      })();
+    },
+    [patchSession],
+  );
+
   const finalizeCompleted = useCallback(
     (finalState: TimerState) => {
-      const versionAtComplete = sessionVersionRef.current;
-      clockRef.current = null;
-      timerStateRef.current = finalState;
-      runStatusRef.current = "COMPLETED";
-      setTimerState(finalState);
-      setRunStatus("COMPLETED");
-      soundRef.current.playSessionEnd(finalState.mode, "completed");
+      const completedRunToken = activeRunTokenRef.current;
+      const queue = activeQueueRef.current;
+      const currentIndex = currentQueueIndexRef.current;
+      const batchId = activeBatchIdRef.current;
 
       const snapshot = evaluateSessionProgress({
         mode: finalState.mode,
@@ -426,22 +748,54 @@ export function useTimerSession(): UseTimerSessionReturn {
         finalizeAs: "COMPLETED",
       });
 
+      const endedAt = new Date().toISOString();
+      const patchPayload: FinalizedRunPayload = {
+        focusElapsedSec: snapshot.focusElapsedSec,
+        relaxElapsedSec: snapshot.relaxElapsedSec,
+        status: "COMPLETED",
+        endedAt,
+      };
+
       const activeId = sessionIdRef.current;
       sessionIdRef.current = null;
       setSessionId(null);
 
-      if (activeId && sessionVersionRef.current === versionAtComplete) {
-        void patchSession(activeId, {
-          focusElapsedSec: snapshot.focusElapsedSec,
-          relaxElapsedSec: snapshot.relaxElapsedSec,
-          status: "COMPLETED",
-          endedAt: new Date().toISOString(),
-        });
+      if (activeId) {
+        void patchSession(activeId, patchPayload);
+      } else {
+        finalizedRunTokensRef.current.set(completedRunToken, patchPayload);
       }
 
+      const nextQueue = queue.map((item, i) =>
+        i === currentIndex ? { ...item, status: "COMPLETED" as const } : item,
+      );
+      activeQueueRef.current = nextQueue;
+      setActiveQueue(nextQueue);
+
+      if (currentIndex + 1 < nextQueue.length) {
+        const total = nextQueue.length;
+        setNotice({
+          type: "info",
+          title: `Hoàn thành Phiên ${currentIndex + 1}/${total}`,
+          message: `Tự động chuyển sang Phiên ${currentIndex + 2}/${total}...`,
+        });
+        startQueueItem(currentIndex + 1, nextQueue, batchId);
+        return;
+      }
+
+      clockRef.current = null;
+      timerStateRef.current = finalState;
+      runStatusRef.current = "COMPLETED";
+      setTimerState(finalState);
+      setRunStatus("COMPLETED");
+      soundRef.current.playSessionEnd(finalState.mode, "completed");
+
+      const isBatch = nextQueue.length > 1;
       setNotice({
         type: "success",
-        title: "Chúc mừng! Bạn đã hoàn thành phiên",
+        title: isBatch
+          ? `Chúc mừng! Bạn đã hoàn thành toàn bộ ${nextQueue.length}/${nextQueue.length} phiên`
+          : "Chúc mừng! Bạn đã hoàn thành phiên",
         message: buildProgressSummary({
           mode: finalState.mode,
           focusStatus: snapshot.focusStatus,
@@ -451,145 +805,419 @@ export function useTimerSession(): UseTimerSessionReturn {
         }),
       });
     },
-    [patchSession],
+    [patchSession, startQueueItem],
   );
 
-  // Sync preview timerState when settings change while not in an active session
-  const updatePreviewState = useCallback(
+  // Draft mutation helper that updates state + ref + preview cleanly
+  const commitDrafts = useCallback(
     (
-      nextMode: SessionMode,
-      nextFocusMinutes: number,
-      nextRelaxMinutes: number,
+      updater: (prev: SessionDraftItem[]) => SessionDraftItem[],
+      options?: { syncPreview?: boolean },
     ) => {
-      if (runStatusRef.current === "COMPLETED" || runStatusRef.current === "ENDED_EARLY") {
-        runStatusRef.current = "IDLE";
-        setRunStatus("IDLE");
+      const next = updater(draftSessionsRef.current);
+      draftSessionsRef.current = next;
+      setDraftSessions(next);
+      if (options?.syncPreview !== false) {
+        syncPreviewToFirstDraft(next);
       }
-      const nextState = createInitialTimerState(
-        nextMode,
-        Math.round(nextFocusMinutes * 60),
-        Math.round(nextRelaxMinutes * 60),
+      return next;
+    },
+    [syncPreviewToFirstDraft],
+  );
+
+  const addSession = useCallback(
+    (mode: SessionMode) => {
+      if (
+        runStatusRef.current === "RUNNING" ||
+        runStatusRef.current === "PAUSED"
+      ) {
+        return;
+      }
+
+      const prev = draftSessionsRef.current;
+      if (prev.length >= MAX_BATCH_SESSIONS) {
+        setSettingsError(
+          `Chỉ có thể thiết lập tối đa ${MAX_BATCH_SESSIONS} phiên mỗi đợt`,
+        );
+        return;
+      }
+
+      const createdId = nextDraftId(prev);
+      const createdItem = createDefaultSessionDraft(mode, createdId);
+      setSettingsError(null);
+      commitDrafts((list) => [...list, createdItem]);
+      setExpandedSessionId((currentExpanded) => currentExpanded ?? createdId);
+    },
+    [commitDrafts, nextDraftId],
+  );
+
+  const removeSession = useCallback(
+    (id: string) => {
+      if (
+        runStatusRef.current === "RUNNING" ||
+        runStatusRef.current === "PAUSED"
+      ) {
+        return;
+      }
+
+      const prev = draftSessionsRef.current;
+      if (prev.length <= 1) {
+        return;
+      }
+
+      const removedIndex = prev.findIndex((item) => item.id === id);
+      if (removedIndex === -1) {
+        return;
+      }
+
+      setSettingsError(null);
+      const next = commitDrafts((list) =>
+        syncCopiedSessions(
+          list.filter((item) => item.id !== id),
+          MAX_DURATION_MINUTES,
+        ),
       );
-      timerStateRef.current = nextState;
-      setTimerState(nextState);
+
+      setExpandedSessionId((currentExpanded) => {
+        if (currentExpanded !== id) {
+          return currentExpanded;
+        }
+        const fallback = next[Math.min(removedIndex, next.length - 1)];
+        return fallback ? fallback.id : null;
+      });
     },
-    [],
+    [commitDrafts],
   );
 
-  const setMode = useCallback(
-    (nextMode: SessionMode) => {
-      if (runStatusRef.current === "RUNNING" || runStatusRef.current === "PAUSED") {
-        return;
-      }
-      setModeState(nextMode);
-      setSettingsError(null);
-      const effectiveFocus = isFocusCustom
-        ? parseMinutesValue(customFocusInput, MAX_DURATION_MINUTES) ?? focusMinutes
-        : focusMinutes;
-      const effectiveRelax = isRelaxCustom
-        ? parseMinutesValue(customRelaxInput, MAX_DURATION_MINUTES) ?? relaxMinutes
-        : relaxMinutes;
-      updatePreviewState(nextMode, effectiveFocus, effectiveRelax);
-    },
-    [
-      customFocusInput,
-      customRelaxInput,
-      focusMinutes,
-      isFocusCustom,
-      isRelaxCustom,
-      relaxMinutes,
-      updatePreviewState,
-    ],
-  );
-
-  const selectFocusPreset = useCallback(
-    (minutes: number) => {
-      if (runStatusRef.current === "RUNNING" || runStatusRef.current === "PAUSED") {
-        return;
-      }
-      setIsFocusCustom(false);
-      setFocusMinutes(minutes);
-      setCustomFocusInputState(String(minutes));
-      setSettingsError(null);
-      const effectiveRelax = isRelaxCustom
-        ? parseMinutesValue(customRelaxInput, MAX_DURATION_MINUTES) ?? relaxMinutes
-        : relaxMinutes;
-      updatePreviewState(mode, minutes, effectiveRelax);
-    },
-    [customRelaxInput, isRelaxCustom, mode, relaxMinutes, updatePreviewState],
-  );
-
-  const enableFocusCustom = useCallback(() => {
-    if (runStatusRef.current === "RUNNING" || runStatusRef.current === "PAUSED") {
+  const selectSessionForEdit = useCallback((id: string) => {
+    if (
+      runStatusRef.current === "RUNNING" ||
+      runStatusRef.current === "PAUSED"
+    ) {
       return;
     }
-    setIsFocusCustom(true);
-    setCustomFocusInputState((prev) => (prev.trim() === "" ? String(focusMinutes) : prev));
     setSettingsError(null);
-  }, [focusMinutes]);
+    setExpandedSessionId((current) => (current === id ? null : id));
+  }, []);
 
-  const setCustomFocusInput = useCallback(
-    (value: string) => {
-      if (runStatusRef.current === "RUNNING" || runStatusRef.current === "PAUSED") {
+  const confirmSessionConfig = useCallback(
+    (id: string) => {
+      if (
+        runStatusRef.current === "RUNNING" ||
+        runStatusRef.current === "PAUSED"
+      ) {
         return;
       }
-      setCustomFocusInputState(value);
-      setSettingsError(null);
-      const parsed = parseMinutesValue(value, MAX_DURATION_MINUTES);
-      if (parsed !== null) {
-        setFocusMinutes(parsed);
-        const effectiveRelax = isRelaxCustom
-          ? parseMinutesValue(customRelaxInput, MAX_DURATION_MINUTES) ?? relaxMinutes
-          : relaxMinutes;
-        updatePreviewState(mode, parsed, effectiveRelax);
+
+      const currentList = draftSessionsRef.current;
+      const targetIndex = currentList.findIndex((item) => item.id === id);
+      if (targetIndex === -1) {
+        return;
       }
+
+      const validation = validateSingleSessionDraft(
+        currentList[targetIndex],
+        MAX_DURATION_MINUTES,
+      );
+      if (!validation.ok) {
+        setSettingsError(validation.error);
+        setExpandedSessionId(id);
+        return;
+      }
+
+      setSettingsError(null);
+      const next = commitDrafts((list) =>
+        syncCopiedSessions(
+          list.map((item) =>
+            item.id === id
+              ? {
+                  ...item,
+                  focusMinutes:
+                    item.mode === "RELAX_ONLY"
+                      ? item.focusMinutes
+                      : validation.focusMinutes,
+                  relaxMinutes:
+                    item.mode === "FOCUS_ONLY"
+                      ? item.relaxMinutes
+                      : validation.relaxMinutes,
+                  isConfigured: true,
+                }
+              : item,
+          ),
+          MAX_DURATION_MINUTES,
+        ),
+      );
+
+      if (next.length === 1) {
+        setExpandedSessionId(next[0].id);
+        return;
+      }
+
+      const afterIndex = next.findIndex(
+        (item, idx) => idx > targetIndex && !item.isConfigured,
+      );
+      if (afterIndex !== -1) {
+        setExpandedSessionId(next[afterIndex].id);
+        return;
+      }
+
+      const beforeIndex = next.findIndex(
+        (item, idx) => idx < targetIndex && !item.isConfigured,
+      );
+      if (beforeIndex !== -1) {
+        setExpandedSessionId(next[beforeIndex].id);
+        return;
+      }
+
+      setExpandedSessionId(null);
     },
-    [customRelaxInput, isRelaxCustom, mode, relaxMinutes, updatePreviewState],
+    [commitDrafts],
   );
 
-  const selectRelaxPreset = useCallback(
-    (minutes: number) => {
-      if (runStatusRef.current === "RUNNING" || runStatusRef.current === "PAUSED") {
+  const updateSessionMode = useCallback(
+    (id: string, nextMode: SessionMode) => {
+      if (
+        runStatusRef.current === "RUNNING" ||
+        runStatusRef.current === "PAUSED"
+      ) {
         return;
       }
-      setIsRelaxCustom(false);
-      setRelaxMinutes(minutes);
-      setCustomRelaxInputState(String(minutes));
       setSettingsError(null);
-      const effectiveFocus = isFocusCustom
-        ? parseMinutesValue(customFocusInput, MAX_DURATION_MINUTES) ?? focusMinutes
-        : focusMinutes;
-      updatePreviewState(mode, effectiveFocus, minutes);
+      commitDrafts((list) =>
+        syncCopiedSessions(
+          list.map((item) =>
+            item.id === id
+              ? {
+                  ...item,
+                  mode: nextMode,
+                  copyFromPrevious: false,
+                  isConfigured: false,
+                }
+              : item,
+          ),
+          MAX_DURATION_MINUTES,
+        ),
+      );
     },
-    [customFocusInput, focusMinutes, isFocusCustom, mode, updatePreviewState],
+    [commitDrafts],
   );
 
-  const enableRelaxCustom = useCallback(() => {
-    if (runStatusRef.current === "RUNNING" || runStatusRef.current === "PAUSED") {
-      return;
-    }
-    setIsRelaxCustom(true);
-    setCustomRelaxInputState((prev) => (prev.trim() === "" ? String(relaxMinutes) : prev));
-    setSettingsError(null);
-  }, [relaxMinutes]);
-
-  const setCustomRelaxInput = useCallback(
-    (value: string) => {
-      if (runStatusRef.current === "RUNNING" || runStatusRef.current === "PAUSED") {
+  const selectSessionFocusPreset = useCallback(
+    (id: string, minutes: number) => {
+      if (
+        runStatusRef.current === "RUNNING" ||
+        runStatusRef.current === "PAUSED"
+      ) {
         return;
       }
-      setCustomRelaxInputState(value);
       setSettingsError(null);
-      const parsed = parseMinutesValue(value, MAX_DURATION_MINUTES);
-      if (parsed !== null) {
-        setRelaxMinutes(parsed);
-        const effectiveFocus = isFocusCustom
-          ? parseMinutesValue(customFocusInput, MAX_DURATION_MINUTES) ?? focusMinutes
-          : focusMinutes;
-        updatePreviewState(mode, effectiveFocus, parsed);
-      }
+      commitDrafts((list) =>
+        syncCopiedSessions(
+          list.map((item) =>
+            item.id === id
+              ? {
+                  ...item,
+                  isFocusCustom: false,
+                  focusMinutes: minutes,
+                  customFocusInput: String(minutes),
+                  copyFromPrevious: false,
+                }
+              : item,
+          ),
+          MAX_DURATION_MINUTES,
+        ),
+      );
     },
-    [customFocusInput, focusMinutes, isFocusCustom, mode, updatePreviewState],
+    [commitDrafts],
+  );
+
+  const enableSessionFocusCustom = useCallback(
+    (id: string) => {
+      if (
+        runStatusRef.current === "RUNNING" ||
+        runStatusRef.current === "PAUSED"
+      ) {
+        return;
+      }
+      setSettingsError(null);
+      commitDrafts(
+        (list) =>
+          list.map((item) =>
+            item.id === id
+              ? {
+                  ...item,
+                  isFocusCustom: true,
+                  customFocusInput:
+                    item.customFocusInput.trim() === ""
+                      ? String(item.focusMinutes)
+                      : item.customFocusInput,
+                  copyFromPrevious: false,
+                }
+              : item,
+          ),
+        { syncPreview: false },
+      );
+    },
+    [commitDrafts],
+  );
+
+  const setSessionCustomFocusInput = useCallback(
+    (id: string, value: string) => {
+      if (
+        runStatusRef.current === "RUNNING" ||
+        runStatusRef.current === "PAUSED"
+      ) {
+        return;
+      }
+      setSettingsError(null);
+      const parsed = parseTimerMinutesValue(value, MAX_DURATION_MINUTES);
+      commitDrafts(
+        (list) => {
+          const updated = list.map((item) =>
+            item.id === id
+              ? {
+                  ...item,
+                  customFocusInput: value,
+                  focusMinutes: parsed ?? item.focusMinutes,
+                  copyFromPrevious: false,
+                }
+              : item,
+          );
+          return parsed !== null
+            ? syncCopiedSessions(updated, MAX_DURATION_MINUTES)
+            : updated;
+        },
+        { syncPreview: parsed !== null },
+      );
+    },
+    [commitDrafts],
+  );
+
+  const selectSessionRelaxPreset = useCallback(
+    (id: string, minutes: number) => {
+      if (
+        runStatusRef.current === "RUNNING" ||
+        runStatusRef.current === "PAUSED"
+      ) {
+        return;
+      }
+      setSettingsError(null);
+      commitDrafts((list) =>
+        syncCopiedSessions(
+          list.map((item) =>
+            item.id === id
+              ? {
+                  ...item,
+                  isRelaxCustom: false,
+                  relaxMinutes: minutes,
+                  customRelaxInput: String(minutes),
+                  copyFromPrevious: false,
+                }
+              : item,
+          ),
+          MAX_DURATION_MINUTES,
+        ),
+      );
+    },
+    [commitDrafts],
+  );
+
+  const enableSessionRelaxCustom = useCallback(
+    (id: string) => {
+      if (
+        runStatusRef.current === "RUNNING" ||
+        runStatusRef.current === "PAUSED"
+      ) {
+        return;
+      }
+      setSettingsError(null);
+      commitDrafts(
+        (list) =>
+          list.map((item) =>
+            item.id === id
+              ? {
+                  ...item,
+                  isRelaxCustom: true,
+                  customRelaxInput:
+                    item.customRelaxInput.trim() === ""
+                      ? String(item.relaxMinutes)
+                      : item.customRelaxInput,
+                  copyFromPrevious: false,
+                }
+              : item,
+          ),
+        { syncPreview: false },
+      );
+    },
+    [commitDrafts],
+  );
+
+  const setSessionCustomRelaxInput = useCallback(
+    (id: string, value: string) => {
+      if (
+        runStatusRef.current === "RUNNING" ||
+        runStatusRef.current === "PAUSED"
+      ) {
+        return;
+      }
+      setSettingsError(null);
+      const parsed = parseTimerMinutesValue(value, MAX_DURATION_MINUTES);
+      commitDrafts(
+        (list) => {
+          const updated = list.map((item) =>
+            item.id === id
+              ? {
+                  ...item,
+                  customRelaxInput: value,
+                  relaxMinutes: parsed ?? item.relaxMinutes,
+                  copyFromPrevious: false,
+                }
+              : item,
+          );
+          return parsed !== null
+            ? syncCopiedSessions(updated, MAX_DURATION_MINUTES)
+            : updated;
+        },
+        { syncPreview: parsed !== null },
+      );
+    },
+    [commitDrafts],
+  );
+
+  const toggleCopyFromPrevious = useCallback(
+    (id: string, checked: boolean) => {
+      if (
+        runStatusRef.current === "RUNNING" ||
+        runStatusRef.current === "PAUSED"
+      ) {
+        return;
+      }
+      setSettingsError(null);
+      commitDrafts((list) => {
+        const index = list.findIndex((item) => item.id === id);
+        if (index === -1) {
+          return list;
+        }
+        return applyCopyFromPrevious(list, index, checked, MAX_DURATION_MINUTES);
+      });
+    },
+    [commitDrafts],
+  );
+
+  const reorderSessions = useCallback(
+    (fromIndex: number, toIndex: number) => {
+      if (
+        runStatusRef.current === "RUNNING" ||
+        runStatusRef.current === "PAUSED"
+      ) {
+        return;
+      }
+      setSettingsError(null);
+      commitDrafts((list) =>
+        reorderSessionDrafts(list, fromIndex, toIndex, MAX_DURATION_MINUTES),
+      );
+    },
+    [commitDrafts],
   );
 
   const dismissNotice = useCallback(() => {
@@ -623,9 +1251,16 @@ export function useTimerSession(): UseTimerSessionReturn {
       return;
     }
 
+    const batchSuffix =
+      typeof parsed.batchSize === "number" &&
+      parsed.batchSize > 1 &&
+      typeof parsed.batchOrder === "number"
+        ? ` · Phiên ${parsed.batchOrder}/${parsed.batchSize}`
+        : "";
+
     setNotice({
       type: "warning",
-      title: "Phiên trước đã được ghi nhận (Chưa hoàn thành)",
+      title: `Phiên trước đã được ghi nhận (Chưa hoàn thành${batchSuffix})`,
       message: `${buildProgressSummary(parsed)}. Bạn đã sẵn sàng cho phiên mới.`,
     });
 
@@ -756,6 +1391,11 @@ export function useTimerSession(): UseTimerSessionReturn {
         finalizeAs: "INCOMPLETE",
       });
 
+      const queue = activeQueueRef.current;
+      const isBatch = queue.length > 1;
+      const batchOrder = isBatch ? currentQueueIndexRef.current + 1 : null;
+      const batchSize = isBatch ? queue.length : null;
+
       const endedAt = new Date().toISOString();
       const payload = {
         status: snapshot.status,
@@ -810,6 +1450,8 @@ export function useTimerSession(): UseTimerSessionReturn {
         relaxProgressPct: payload.relaxProgressPct,
         endedAt: payload.endedAt,
         beaconSent,
+        batchOrder,
+        batchSize,
       };
 
       try {
@@ -832,161 +1474,30 @@ export function useTimerSession(): UseTimerSessionReturn {
   }, []);
 
   const startSession = useCallback(() => {
-    const needsFocus = mode === "FOCUS_ONLY" || mode === "BOTH";
-    const needsRelax = mode === "RELAX_ONLY" || mode === "BOTH";
-
-    let focusDurMinutes = 0;
-    if (needsFocus) {
-      const resolved = isFocusCustom
-        ? parseMinutesValue(customFocusInput, MAX_DURATION_MINUTES)
-        : focusMinutes;
-      if (resolved === null || resolved < 1 || resolved > MAX_DURATION_MINUTES) {
-        setSettingsError(
-          `Thời gian tập trung phải từ 1 đến ${MAX_DURATION_MINUTES} phút`,
-        );
-        return;
-      }
-      focusDurMinutes = resolved;
-    }
-
-    let relaxDurMinutes = 0;
-    if (needsRelax) {
-      const resolved = isRelaxCustom
-        ? parseMinutesValue(customRelaxInput, MAX_DURATION_MINUTES)
-        : relaxMinutes;
-      if (resolved === null || resolved < 1 || resolved > MAX_DURATION_MINUTES) {
-        setSettingsError(
-          `Thời gian thư giãn phải từ 1 đến ${MAX_DURATION_MINUTES} phút`,
-        );
-        return;
-      }
-      relaxDurMinutes = resolved;
-    }
-
-    const focusDurationSec = Math.round(focusDurMinutes * 60);
-    const relaxDurationSec = Math.round(relaxDurMinutes * 60);
-
-    const initialState = createInitialTimerState(
-      mode,
-      focusDurationSec,
-      relaxDurationSec,
+    const currentDrafts = draftSessionsRef.current;
+    const validation = validateSessionDrafts(
+      currentDrafts,
+      MAX_DURATION_MINUTES,
     );
-
-    if (initialState.activePhase === null) {
-      setSettingsError("Vui lòng chọn thời gian lớn hơn 0 phút");
+    if (!validation.ok) {
+      setSettingsError(validation.error);
+      const invalidItem = currentDrafts[validation.itemIndex];
+      if (invalidItem) {
+        setExpandedSessionId(invalidItem.id);
+      }
       return;
     }
 
-    sessionVersionRef.current += 1;
-    const currentVersion = sessionVersionRef.current;
+    const queue: ActiveQueueItem[] = validation.configs.map((config) => ({
+      ...config,
+      status: "PENDING",
+    }));
 
-    interruptDispatchedRef.current = false;
+    const batchId = queue.length > 1 ? createBatchId() : null;
     setSettingsError(null);
     setNotice(null);
-
-    sessionIdRef.current = null;
-    setSessionId(null);
-
-    clockRef.current = {
-      phase: initialState.activePhase,
-      baseElapsedSec: 0,
-      anchorMs: Date.now(),
-    };
-    lastSyncedRef.current = { focusElapsedSec: 0, relaxElapsedSec: 0 };
-
-    timerStateRef.current = initialState;
-    runStatusRef.current = "RUNNING";
-    setTimerState(initialState);
-    setRunStatus("RUNNING");
-    soundRef.current.playSessionStart(mode);
-
-    const startedAt = new Date().toISOString();
-
-    void (async () => {
-      try {
-        const res = await fetch("/api/sessions", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            mode,
-            focusDurationSec: initialState.focusDurationSec,
-            relaxDurationSec: initialState.relaxDurationSec,
-            startedAt,
-          }),
-        });
-
-        if (!res.ok) {
-          throw new Error(`HTTP ${res.status}`);
-        }
-
-        const data = (await res.json()) as { session?: { id?: string } };
-        const createdId = data.session?.id;
-        if (!createdId || sessionVersionRef.current !== currentVersion) {
-          return;
-        }
-
-        const currentStatus = runStatusRef.current;
-        const latestState =
-          currentStatus === "RUNNING"
-            ? computeStateAtTime(
-                timerStateRef.current,
-                clockRef.current,
-                Date.now(),
-              ).state
-            : timerStateRef.current;
-
-        if (currentStatus === "COMPLETED" || currentStatus === "ENDED_EARLY") {
-          const finalSnap = evaluateSessionProgress({
-            mode: latestState.mode,
-            focusDurationSec: latestState.focusDurationSec,
-            focusElapsedSec: latestState.focusElapsedSec,
-            relaxDurationSec: latestState.relaxDurationSec,
-            relaxElapsedSec: latestState.relaxElapsedSec,
-            finalizeAs: currentStatus === "COMPLETED" ? "COMPLETED" : "INCOMPLETE",
-          });
-          await patchSession(createdId, {
-            focusElapsedSec: finalSnap.focusElapsedSec,
-            relaxElapsedSec: finalSnap.relaxElapsedSec,
-            status: finalSnap.status === "COMPLETED" ? "COMPLETED" : "INCOMPLETE",
-            endedAt: new Date().toISOString(),
-          });
-          return;
-        }
-
-        sessionIdRef.current = createdId;
-        setSessionId(createdId);
-
-        if (
-          latestState.focusElapsedSec > 0 ||
-          latestState.relaxElapsedSec > 0
-        ) {
-          await patchSession(createdId, {
-            focusElapsedSec: latestState.focusElapsedSec,
-            relaxElapsedSec: latestState.relaxElapsedSec,
-            status: "IN_PROGRESS",
-          });
-        }
-      } catch {
-        if (sessionVersionRef.current === currentVersion) {
-          setNotice({
-            type: "warning",
-            title: "Không thể đồng bộ phiên lên máy chủ",
-            message:
-              "Bộ đếm vẫn tiếp tục chạy cục bộ. Vui lòng kiểm tra kết nối cơ sở dữ liệu nếu cần lưu lịch sử.",
-          });
-        }
-      }
-    })();
-  }, [
-    customFocusInput,
-    customRelaxInput,
-    focusMinutes,
-    isFocusCustom,
-    isRelaxCustom,
-    mode,
-    patchSession,
-    relaxMinutes,
-  ]);
+    startQueueItem(0, queue, batchId);
+  }, [startQueueItem]);
 
   const pauseSession = useCallback(() => {
     if (runStatusRef.current !== "RUNNING") {
@@ -1049,7 +1560,10 @@ export function useTimerSession(): UseTimerSessionReturn {
         return;
       }
 
-      const activeStep = parseMinutesValue(stepMinutesInput, MAX_STEP_MINUTES);
+      const activeStep = parseTimerMinutesValue(
+        stepMinutesInput,
+        MAX_STEP_MINUTES,
+      );
       if (activeStep === null) {
         return;
       }
@@ -1078,7 +1592,10 @@ export function useTimerSession(): UseTimerSessionReturn {
         soundRef.current.playPhaseTransition();
       }
 
-      if (runStatusRef.current === "RUNNING" && jumped.state.activePhase !== null) {
+      if (
+        runStatusRef.current === "RUNNING" &&
+        jumped.state.activePhase !== null
+      ) {
         clockRef.current = {
           phase: jumped.state.activePhase,
           baseElapsedSec:
@@ -1116,6 +1633,7 @@ export function useTimerSession(): UseTimerSessionReturn {
       return;
     }
 
+    const endingRunToken = activeRunTokenRef.current;
     const liveState =
       runStatusRef.current === "RUNNING"
         ? computeStateAtTime(timerStateRef.current, clockRef.current, Date.now())
@@ -1138,22 +1656,37 @@ export function useTimerSession(): UseTimerSessionReturn {
       finalizeAs: "INCOMPLETE",
     });
 
+    const queue = activeQueueRef.current;
+    const currentIndex = currentQueueIndexRef.current;
+    const nextQueue = queue.map((item, i) =>
+      i === currentIndex ? { ...item, status: "INCOMPLETE" as const } : item,
+    );
+    activeQueueRef.current = nextQueue;
+    setActiveQueue(nextQueue);
+
+    const patchPayload: FinalizedRunPayload = {
+      focusElapsedSec: snap.focusElapsedSec,
+      relaxElapsedSec: snap.relaxElapsedSec,
+      status: "INCOMPLETE",
+      endedAt: new Date().toISOString(),
+    };
+
     const activeId = sessionIdRef.current;
     sessionIdRef.current = null;
     setSessionId(null);
 
     if (activeId) {
-      void patchSession(activeId, {
-        focusElapsedSec: snap.focusElapsedSec,
-        relaxElapsedSec: snap.relaxElapsedSec,
-        status: "INCOMPLETE",
-        endedAt: new Date().toISOString(),
-      });
+      void patchSession(activeId, patchPayload);
+    } else {
+      finalizedRunTokensRef.current.set(endingRunToken, patchPayload);
     }
 
+    const isBatch = nextQueue.length > 1;
     setNotice({
       type: "info",
-      title: "Đã kết thúc phiên sớm",
+      title: isBatch
+        ? `Đã kết thúc phiên sớm (Phiên ${currentIndex + 1}/${nextQueue.length})`
+        : "Đã kết thúc phiên sớm",
       message: buildProgressSummary({
         mode: liveState.mode,
         focusStatus: snap.focusStatus,
@@ -1214,13 +1747,8 @@ export function useTimerSession(): UseTimerSessionReturn {
       : calculateProgressPct(activePhaseElapsedSec, activePhaseDurationSec);
 
   return {
-    mode,
-    focusMinutes,
-    relaxMinutes,
-    isFocusCustom,
-    isRelaxCustom,
-    customFocusInput,
-    customRelaxInput,
+    draftSessions,
+    expandedSessionId,
     stepMinutesInput,
     stepMinutes,
     isStepValid,
@@ -1230,18 +1758,27 @@ export function useTimerSession(): UseTimerSessionReturn {
     timerState,
     sessionId,
     notice,
+    activeQueue,
+    currentQueueIndex,
+    activeBatchId,
     snapshot,
     remainingSec,
     activePhaseDurationSec,
     activePhaseElapsedSec,
     activePhasePct,
-    setMode,
-    selectFocusPreset,
-    enableFocusCustom,
-    setCustomFocusInput,
-    selectRelaxPreset,
-    enableRelaxCustom,
-    setCustomRelaxInput,
+    addSession,
+    removeSession,
+    selectSessionForEdit,
+    confirmSessionConfig,
+    updateSessionMode,
+    selectSessionFocusPreset,
+    enableSessionFocusCustom,
+    setSessionCustomFocusInput,
+    selectSessionRelaxPreset,
+    enableSessionRelaxCustom,
+    setSessionCustomRelaxInput,
+    toggleCopyFromPrevious,
+    reorderSessions,
     setStepMinutesInput,
     dismissNotice,
     startSession,

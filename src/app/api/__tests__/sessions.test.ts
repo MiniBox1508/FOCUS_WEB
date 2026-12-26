@@ -28,8 +28,15 @@ const { sessionsStore, getNextSeq, resetSeq, mockPrisma } = vi.hoisted(() => {
       ),
       findMany: vi.fn(
         async (args?: {
-          where?: { status?: FocusSession["status"]; mode?: FocusSession["mode"] };
-          orderBy?: { startedAt?: "asc" | "desc" };
+          where?: {
+            status?: FocusSession["status"];
+            mode?: FocusSession["mode"];
+            batchId?: string;
+          };
+          orderBy?: {
+            startedAt?: "asc" | "desc";
+            batchOrder?: "asc" | "desc";
+          };
           take?: number;
         }) => {
           let rows = Array.from(store.values());
@@ -39,7 +46,12 @@ const { sessionsStore, getNextSeq, resetSeq, mockPrisma } = vi.hoisted(() => {
           if (args?.where?.mode) {
             rows = rows.filter((row) => row.mode === args.where?.mode);
           }
-          if (args?.orderBy?.startedAt === "desc") {
+          if (args?.where?.batchId) {
+            rows = rows.filter((row) => row.batchId === args.where?.batchId);
+          }
+          if (args?.orderBy?.batchOrder === "asc") {
+            rows.sort((a, b) => (a.batchOrder ?? 0) - (b.batchOrder ?? 0));
+          } else if (args?.orderBy?.startedAt === "desc") {
             rows.sort((a, b) => b.startedAt.getTime() - a.startedAt.getTime());
           }
           if (typeof args?.take === "number") {
@@ -307,5 +319,98 @@ describe("sessions API routes", () => {
     expect(guardedRes.status).toBe(200);
     const guardedBody = await guardedRes.json();
     expect(guardedBody.session.status).toBe("COMPLETED");
+  });
+
+  it("validates batch fields on POST and filters/orders by batchId on GET", async () => {
+    // Missing batchSize/batchOrder -> 400
+    const partialBatchRes = await createSession(
+      new Request("http://localhost/api/sessions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          mode: "FOCUS_ONLY",
+          focusDurationSec: 1500,
+          batchId: "batch-abc",
+        }),
+      }),
+    );
+    expect(partialBatchRes.status).toBe(400);
+
+    // batchOrder > batchSize -> 400
+    const badOrderRes = await createSession(
+      new Request("http://localhost/api/sessions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          mode: "FOCUS_ONLY",
+          focusDurationSec: 1500,
+          batchId: "batch-abc",
+          batchOrder: 3,
+          batchSize: 2,
+        }),
+      }),
+    );
+    expect(badOrderRes.status).toBe(400);
+
+    // Insert batch items out of order (2 then 1) plus an unrelated session
+    await createSession(
+      new Request("http://localhost/api/sessions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          mode: "RELAX_ONLY",
+          relaxDurationSec: 300,
+          batchId: "batch-abc",
+          batchOrder: 2,
+          batchSize: 2,
+        }),
+      }),
+    );
+    await createSession(
+      new Request("http://localhost/api/sessions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          mode: "BOTH",
+          focusDurationSec: 1500,
+          relaxDurationSec: 300,
+          batchId: "batch-abc",
+          batchOrder: 1,
+          batchSize: 2,
+        }),
+      }),
+    );
+    await createSession(
+      new Request("http://localhost/api/sessions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          mode: "FOCUS_ONLY",
+          focusDurationSec: 1500,
+        }),
+      }),
+    );
+
+    const batchListRes = await listSessions(
+      new Request("http://localhost/api/sessions?batchId=batch-abc"),
+    );
+    expect(batchListRes.status).toBe(200);
+    const batchListBody = await batchListRes.json();
+    expect(batchListBody.sessions).toHaveLength(2);
+    expect(batchListBody.sessions.map((s: FocusSession) => s.batchOrder)).toEqual([
+      1, 2,
+    ]);
+    expect(batchListBody.sessions[0]).toMatchObject({
+      mode: "BOTH",
+      batchId: "batch-abc",
+      batchOrder: 1,
+      batchSize: 2,
+    });
+    expect(batchListBody.sessions[1]).toMatchObject({
+      mode: "RELAX_ONLY",
+      batchId: "batch-abc",
+      batchOrder: 2,
+      batchSize: 2,
+    });
   });
 });

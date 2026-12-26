@@ -235,6 +235,13 @@ export function SessionHistoryList({
                     >
                       {MODE_LABELS[session.mode]}
                     </span>
+                    {typeof session.batchSize === "number" &&
+                      session.batchSize > 1 &&
+                      typeof session.batchOrder === "number" && (
+                        <span className="inline-flex items-center rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-700 ring-1 ring-inset ring-slate-200 tabular-nums">
+                          Đợt · Phiên {session.batchOrder}/{session.batchSize}
+                        </span>
+                      )}
                   </div>
 
                   <span

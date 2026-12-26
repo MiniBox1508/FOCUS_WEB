@@ -23,6 +23,7 @@
 - [x] **Phần 8**: Nâng cấp cơ chế Random vòng quay sang CSPRNG Unbiased (`crypto.getRandomValues` + Rejection Sampling) & Nhân bản đều tối thiểu 6 thành phần + Tests
 - [x] **Phần 9**: Hệ thống âm thanh thông báo & hiệu ứng (Web Audio API thuần) cho Phiên tập trung, 2 Vòng quay & Nút Tắt/Mở âm thanh + Tests
 - [x] **Phần 10**: Nâng cấp âm thanh phiên đa tầng (5s / 10s theo chế độ Tập trung & Thư giãn) & Thanh kéo thả chỉnh âm lượng ẩn sau nút Âm thanh + Tests
+- [x] **Phần 11**: Nâng cấp logic tạo & lưu trữ nhiều phiên (trộn chế độ, sao chép phiên cùng loại phía trên với nút `OK`, kéo thả thứ tự danh sách dọc) + Tests
 
 ---
 
@@ -285,3 +286,43 @@
   - Xác nhận `npm run typecheck`, `npm test` và `npm run build` đều pass.
 
 > ✅ Kết quả kiểm thử Phần 10: `npm run typecheck` (passed), `npm test` (14/14 files, 80/80 passed — bao gồm 13/13 trong `sound.test.ts`, 7/7 trong `Navbar.test.tsx`, 10/10 trong `TimerPage.test.tsx`, 7/7 trong `WheelPage.test.tsx`), `npm run build` (passed — Next.js 15.5.31, `/timer` 10.9 kB / 117 kB, `/wheel` 7.3 kB / 114 kB, `/stats` 114 kB / 221 kB).
+
+---
+
+### [x] Phần 11: Nâng cấp logic tạo & lưu trữ nhiều phiên (trộn chế độ, sao chép phiên cùng loại, kéo thả thứ tự)
+**Mục tiêu**: Cho phép người dùng tạo nhiều phiên ngay trong 1 lần thiết lập (trộn tự do `FOCUS_ONLY`, `RELAX_ONLY`, `BOTH`), thiết lập thời gian độc lập từng phiên kèm nút **`OK`** xác nhận và ô tích sao chép thời gian từ phiên cùng loại đã xác nhận gần nhất ở phía trên, thay đổi thứ tự khởi chạy bằng kéo thả danh sách dọc (HTML5 Drag & Drop + nút Lên/Xuống hỗ trợ truy cập), và chỉ ghi bản ghi `FocusSession` vào DB khi từng phiên bắt đầu chạy (gắn chung `batchId`, `batchOrder`, `batchSize`).
+
+- **Quyết định thiết kế đã chốt**:
+  1. Chiến lược lưu DB khi dừng sớm / reload: chỉ gọi `POST /api/sessions` khi từng phiên trong đợt bắt đầu chạy, không tạo trước bản ghi `PENDING` cho các phiên chưa chạy.
+  2. Cách xác nhận thiết lập xong cho phiên phía trên: hiển thị nút **`OK`** trên thẻ phiên đang mở thiết lập. Chỉ khi bấm **`OK`** (với thời lượng hợp lệ) thì phiên đó mới được đánh dấu `isConfigured = true` để kích hoạt ô tích sao chép cho các phiên cùng loại phía dưới.
+- [x] Cập nhật Database Schema & Migration offline (`prisma/schema.prisma`, `prisma/migrations/20261227000000_add_session_batch_fields/migration.sql`):
+  - Bổ sung 3 trường nullable `batchId` (`batch_id`), `batchOrder` (`batch_order`), `batchSize` (`batch_size`) và index `@@index([batchId, batchOrder])` trên model `FocusSession`.
+  - Chạy `npx prisma validate && npx prisma generate`.
+- [x] Mở rộng Core Logic thuần (`src/lib/timer.ts`, `src/lib/stats.ts`):
+  - Thêm hằng `MAX_BATCH_SESSIONS = 20`, `DEFAULT_FOCUS_MINUTES = 25`, `DEFAULT_RELAX_MINUTES = 5`.
+  - Thêm types `SessionDraftItem`, `SessionQueueConfigItem`, `QueueItemRuntimeStatus`, `PreviousSameModeMatch`.
+  - Thêm các hàm thuần: `parseTimerMinutesValue`, `createDefaultSessionDraft`, `validateSingleSessionDraft`, `findPreviousConfiguredSameMode`, `syncCopiedSessions`, `applyCopyFromPrevious`, `reorderSessionDrafts`, `validateSessionDrafts`, `formatSessionDurationSummary`.
+  - Mở rộng `StatsSessionRecord` thêm `batchId?`, `batchOrder?`, `batchSize?`.
+- [x] Cập nhật API Routes (`src/app/api/sessions/route.ts`):
+  - `POST /api/sessions`: nhận thêm `batchId?`, `batchOrder?`, `batchSize?`, kiểm tra đủ bộ 3 trường và `1 <= batchOrder <= batchSize <= MAX_BATCH_SESSIONS`.
+  - `GET /api/sessions`: hỗ trợ lọc tuỳ chọn `?batchId=...` (sắp xếp `batchOrder: "asc"`).
+- [x] Nâng cấp `src/hooks/useTimerSession.ts`:
+  - Lưu/khôi phục danh sách nháp `draftSessions` trong `localStorage` (`focus_app_session_queue_draft_v1`), giữ tương thích ngược khi chỉ có 1 phiên mặc định (`BOTH 25p/5p`).
+  - Hỗ trợ nút **`OK`** (`confirmSessionConfig`), thêm/xoá phiên (`addSession`, `removeSession`), chọn thẻ mở (`selectSessionForEdit`), chỉnh chế độ/thời lượng từng phiên, bật/tắt ô tích sao chép (`toggleCopyFromPrevious`), kéo thả đổi thứ tự (`reorderSessions`).
+  - Chạy chuỗi phiên tuần tự theo thứ tự danh sách (`activeQueue`, `currentQueueIndex`, `activeBatchId`), dùng `runToken` riêng cho từng lượt chạy để chống race condition giữa `POST` và `PATCH`.
+  - Khi dừng sớm hoặc `pagehide`/`beforeunload`: chỉ chốt phiên hiện tại `INCOMPLETE`, không tạo bản ghi cho các phiên chưa chạy; cập nhật `PendingInterruptRecord` kèm `batchOrder?`, `batchSize?`.
+- [x] Cập nhật Giao diện:
+  - Tạo mới `src/components/timer/SessionDraftCard.tsx`: thẻ dọc kéo thả (HTML5 Drag & Drop với `GripVertical`, nút Lên/Xuống, nút Xoá), radio 3 chế độ, ô tích sao chép chỉ hiện khi có phiên cùng loại đã bấm **`OK`** phía trên, preset/tự chỉ định thời gian độc lập và nút **`OK`**.
+  - Cập nhật `src/components/timer/TimerSettings.tsx`: tổng số phiên & tổng thời lượng dự kiến, thanh thêm phiên nhanh trộn chế độ (`+ Cả tập trung & thư giãn`, `+ Chỉ tập trung`, `+ Chỉ thư giãn`), danh sách dọc kéo thả.
+  - Cập nhật `src/components/timer/TimerDisplay.tsx` & `src/components/timer/TimerPageClient.tsx`: badge `Phiên k / N`, dải tiến độ hàng đợi khi đợt có `> 1` phiên, cập nhật `document.title`.
+  - Cập nhật `src/components/stats/SessionHistoryList.tsx`: hiển thị badge `Đợt · Phiên k/N` khi `batchSize > 1`.
+- [x] **Test Phần 11**:
+  - `src/lib/__tests__/timer.test.ts`: test `findPreviousConfiguredSameMode` (Ví dụ 1 & Ví dụ 2), `applyCopyFromPrevious`, `syncCopiedSessions`, `reorderSessionDrafts`, `validateSessionDrafts`.
+  - `src/lib/__tests__/prisma-mock-db.test.ts`: cập nhật mock/DMMF assertions và kiểm tra file migration SQL mới.
+  - `src/app/api/__tests__/sessions.test.ts`: test `POST` với batch hợp lệ/lỗi 400 và `GET ?batchId=...`.
+  - `src/components/timer/__tests__/TimerPage.test.tsx`: giữ pass toàn bộ test cũ + test tạo nhiều phiên trộn chế độ, nút `OK`, ô tích sao chép (Ví dụ 1 & Ví dụ 2), kéo thả dọc, chạy nối tiếp / dừng sớm / `sendBeacon` giữa đợt.
+  - `src/components/stats/__tests__/StatsPage.test.tsx`: test badge `Đợt · Phiên k/N`.
+  - Cập nhật mock `FocusSession` trong `src/app/api/__tests__/stats.test.ts` kèm 3 trường `batchId`, `batchOrder`, `batchSize`.
+  - Xác nhận `npx prisma validate`, `npx prisma generate`, `npm run typecheck`, `npm test`, `npm run build` đều pass, cập nhật kết quả vào `PLAN.md`, rồi commit & push lên `focus-web main`.
+
+> ✅ Kết quả kiểm thử Phần 11: `npx prisma validate` (passed), `npx prisma generate` (passed — Prisma Client v6.19.3), `npm run typecheck` (passed), `npm test` (14/14 files, 92/92 passed — bao gồm 13/13 trong `timer.test.ts`, 5/5 trong `prisma-mock-db.test.ts`, 4/4 trong `sessions.test.ts`, 16/16 trong `TimerPage.test.tsx`, 4/4 trong `StatsPage.test.tsx`), `npm run build` (passed — Next.js 15.5.31, `/timer` 16.1 kB / 122 kB, `/wheel` 7.29 kB / 114 kB, `/stats` 116 kB / 222 kB).

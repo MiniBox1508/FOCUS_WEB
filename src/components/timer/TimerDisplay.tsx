@@ -10,10 +10,11 @@ import {
 } from "lucide-react";
 import {
   formatSeconds,
+  type SessionMode,
   type SessionProgressSnapshot,
   type TimerState,
 } from "@/lib/timer";
-import type { TimerRunStatus } from "@/hooks/useTimerSession";
+import type { ActiveQueueItem, TimerRunStatus } from "@/hooks/useTimerSession";
 
 interface TimerDisplayProps {
   timerState: TimerState;
@@ -24,6 +25,8 @@ interface TimerDisplayProps {
   activePhaseDurationSec: number;
   activePhaseElapsedSec: number;
   activePhasePct: number;
+  activeQueue: ActiveQueueItem[];
+  currentQueueIndex: number;
   stepMinutes: number;
   stepMinutesInput: string;
   isStepValid: boolean;
@@ -35,6 +38,12 @@ interface TimerDisplayProps {
   onJumpForward: () => void;
   onEndEarly: () => void;
 }
+
+const QUEUE_MODE_LABELS: Record<SessionMode, string> = {
+  FOCUS_ONLY: "Tập trung",
+  RELAX_ONLY: "Thư giãn",
+  BOTH: "Cả hai",
+};
 
 const RING_RADIUS = 96;
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
@@ -63,6 +72,8 @@ export function TimerDisplay({
   activePhaseDurationSec,
   activePhaseElapsedSec,
   activePhasePct,
+  activeQueue,
+  currentQueueIndex,
   stepMinutes,
   stepMinutesInput,
   isStepValid,
@@ -118,7 +129,56 @@ export function TimerDisplay({
           <span className="rounded-full border border-slate-200 bg-slate-50 px-3 py-1 text-xs font-medium text-slate-600">
             {statusLabel}
           </span>
+          {activeQueue.length > 1 && (
+            <span className="rounded-full border border-indigo-200 bg-indigo-50 px-3 py-1 text-xs font-semibold text-indigo-700 tabular-nums">
+              Phiên {currentQueueIndex + 1} / {activeQueue.length}
+            </span>
+          )}
         </div>
+
+        {/* Batch queue strip when > 1 session in run */}
+        {activeQueue.length > 1 && (
+          <div
+            data-testid="timer-queue-strip"
+            aria-label="Tiến độ chuỗi phiên"
+            className="w-full max-w-md space-y-1.5 pt-1"
+          >
+            <div className="flex flex-wrap items-center justify-center gap-1.5">
+              {activeQueue.map((queueItem, idx) => {
+                const statusClass =
+                  queueItem.status === "COMPLETED"
+                    ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                    : queueItem.status === "RUNNING"
+                      ? "border-indigo-400 bg-indigo-50 text-indigo-800 ring-1 ring-indigo-200"
+                      : queueItem.status === "INCOMPLETE"
+                        ? "border-amber-200 bg-amber-50 text-amber-800"
+                        : "border-slate-200 bg-slate-50 text-slate-500";
+                return (
+                  <span
+                    key={queueItem.id}
+                    className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${statusClass}`}
+                  >
+                    {queueItem.status === "COMPLETED" && (
+                      <CheckCircle2
+                        className="h-3 w-3 text-emerald-600"
+                        aria-hidden="true"
+                      />
+                    )}
+                    <span>
+                      #{idx + 1} {QUEUE_MODE_LABELS[queueItem.mode]}
+                    </span>
+                  </span>
+                );
+              })}
+            </div>
+            {currentQueueIndex + 1 < activeQueue.length && (
+              <p className="text-center text-xs text-slate-500">
+                Tiếp theo: Phiên #{currentQueueIndex + 2} (
+                {QUEUE_MODE_LABELS[activeQueue[currentQueueIndex + 1].mode]})
+              </p>
+            )}
+          </div>
+        )}
 
         {/* Two-step strip when BOTH mode */}
         {timerState.mode === "BOTH" && (

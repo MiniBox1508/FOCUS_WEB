@@ -604,4 +604,304 @@ describe("TimerPage", () => {
     expect(transitionSpy).not.toHaveBeenCalled();
     expect(endSpy).not.toHaveBeenCalled();
   });
+
+  it("cho phép tạo nhiều phiên trộn chế độ và xoá phiên", () => {
+    render(<TimerPage />);
+
+    // Mặc định có 1 phiên BOTH
+    expect(screen.getByTestId("session-draft-card-0")).toHaveTextContent(
+      "Cả tập trung & thư giãn",
+    );
+
+    // Thêm 1 phiên Chỉ thư giãn và 1 phiên Chỉ tập trung
+    fireEvent.click(screen.getByRole("button", { name: /^Chỉ thư giãn$/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^Chỉ tập trung$/i }));
+
+    expect(screen.getByTestId("session-draft-card-0")).toHaveTextContent("#1");
+    expect(screen.getByTestId("session-draft-card-1")).toHaveTextContent(
+      "Chỉ thư giãn",
+    );
+    expect(screen.getByTestId("session-draft-card-2")).toHaveTextContent(
+      "Chỉ tập trung",
+    );
+    expect(screen.getByText("3 phiên · Tổng dự kiến")).toBeInTheDocument();
+
+    // Xoá phiên #2
+    fireEvent.click(screen.getByRole("button", { name: "Xoá Phiên #2" }));
+    expect(screen.queryByTestId("session-draft-card-2")).not.toBeInTheDocument();
+    expect(screen.getByTestId("session-draft-card-1")).toHaveTextContent(
+      "Chỉ tập trung",
+    );
+  });
+
+  it("Ví dụ 1: 2 phiên BOTH — chỉ hiện ô tích sao chép ở phiên #2 sau khi bấm OK ở phiên #1", () => {
+    render(<TimerPage />);
+
+    // Thêm phiên #2 cùng loại BOTH
+    fireEvent.click(
+      screen.getByRole("button", { name: /^Cả tập trung & thư giãn$/i }),
+    );
+
+    // Mở phiên #2 khi phiên #1 CHƯA bấm OK -> không hiện ô tích sao chép
+    fireEvent.click(screen.getByRole("button", { name: "Mở thiết lập Phiên #2" }));
+    expect(
+      screen.queryByRole("checkbox", { name: /Sao chép thời gian/i }),
+    ).not.toBeInTheDocument();
+
+    // Quay lại phiên #1, chọn 45p tập trung + 10p thư giãn rồi bấm OK
+    fireEvent.click(screen.getByRole("button", { name: "Mở thiết lập Phiên #1" }));
+    fireEvent.click(
+      within(screen.getByTestId("focus-settings-section")).getByRole("button", {
+        name: "45 phút",
+      }),
+    );
+    fireEvent.click(
+      within(screen.getByTestId("relax-settings-section")).getByRole("button", {
+        name: "10 phút",
+      }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "OK" }));
+
+    // Tự mở phiên #2 và hiển thị ô tích sao chép từ Phiên #1
+    const copyCheckbox = screen.getByRole("checkbox", {
+      name: /Sao chép thời gian từ Phiên #1 ở trên \(45p tập trung · 10p thư giãn\)/i,
+    });
+    expect(copyCheckbox).not.toBeChecked();
+
+    // Tích vào -> sao chép đúng 45p / 10p
+    fireEvent.click(copyCheckbox);
+    expect(copyCheckbox).toBeChecked();
+    expect(screen.getByTestId("session-draft-card-1")).toHaveTextContent(
+      "45p tập trung · 10p thư giãn",
+    );
+
+    // Bỏ tích và chỉnh độc lập -> giữ nguyên hoặc đổi sang 30p
+    fireEvent.click(copyCheckbox);
+    expect(copyCheckbox).not.toBeChecked();
+    fireEvent.click(
+      within(screen.getByTestId("focus-settings-section")).getByRole("button", {
+        name: "30 phút",
+      }),
+    );
+    expect(screen.getByTestId("session-draft-card-1")).toHaveTextContent(
+      "30p tập trung · 10p thư giãn",
+    );
+    expect(screen.getByTestId("session-draft-card-0")).toHaveTextContent(
+      "45p tập trung · 10p thư giãn",
+    );
+  });
+
+  it("Ví dụ 2: 3 phiên BOTH + RELAX_ONLY + BOTH — không hiện ô tích cho RELAX_ONLY đầu tiên, hiện cho BOTH thứ hai", () => {
+    render(<TimerPage />);
+
+    // Phiên #1 (BOTH): chọn 45p/10p rồi bấm OK
+    fireEvent.click(screen.getByRole("button", { name: /^Chỉ thư giãn$/i }));
+    fireEvent.click(
+      screen.getByRole("button", { name: /^Cả tập trung & thư giãn$/i }),
+    );
+
+    fireEvent.click(
+      within(screen.getByTestId("focus-settings-section")).getByRole("button", {
+        name: "45 phút",
+      }),
+    );
+    fireEvent.click(
+      within(screen.getByTestId("relax-settings-section")).getByRole("button", {
+        name: "10 phút",
+      }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "OK" }));
+
+    // Đang tự mở Phiên #2 (RELAX_ONLY) -> không có ô tích sao chép
+    expect(
+      screen.getByRole("radio", { name: /Chỉ thư giãn/i }),
+    ).toHaveAttribute("aria-checked", "true");
+    expect(
+      screen.queryByRole("checkbox", { name: /Sao chép thời gian/i }),
+    ).not.toBeInTheDocument();
+
+    // Bấm OK cho Phiên #2 -> tự mở Phiên #3 (BOTH) -> hiện ô tích sao chép từ Phiên #1
+    fireEvent.click(screen.getByRole("button", { name: "OK" }));
+    const copyCheckbox = screen.getByRole("checkbox", {
+      name: /Sao chép thời gian từ Phiên #1 ở trên \(45p tập trung · 10p thư giãn\)/i,
+    });
+    expect(copyCheckbox).toBeInTheDocument();
+  });
+
+  it("kéo thả đổi thứ tự dọc cập nhật đồng hồ xem trước và khởi chạy đúng thứ tự mới", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-27T10:00:00.000Z"));
+    const fetchMock = mockSessionFetch("sess-drag");
+
+    render(<TimerPage />);
+
+    // Phiên #1: BOTH (25p/5p), Phiên #2: RELAX_ONLY (10p)
+    fireEvent.click(screen.getByRole("button", { name: /^Chỉ thư giãn$/i }));
+    fireEvent.click(screen.getByRole("button", { name: "OK" })); // xác nhận #1 -> mở #2
+    fireEvent.click(
+      within(screen.getByTestId("relax-settings-section")).getByRole("button", {
+        name: "10 phút",
+      }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "OK" }));
+
+    expect(screen.getByTestId("timer-countdown")).toHaveTextContent("25:00");
+
+    // Kéo Phiên #2 lên vị trí #1
+    const card0 = screen.getByTestId("session-draft-card-0");
+    const card1 = screen.getByTestId("session-draft-card-1");
+    fireEvent.dragStart(card1);
+    fireEvent.dragOver(card0);
+    fireEvent.drop(card0);
+    fireEvent.dragEnd(card1);
+
+    // Đồng hồ xem trước cập nhật sang RELAX_ONLY 10:00
+    expect(screen.getByTestId("session-draft-card-0")).toHaveTextContent(
+      "Chỉ thư giãn",
+    );
+    expect(screen.getByTestId("session-draft-card-1")).toHaveTextContent(
+      "Cả tập trung & thư giãn",
+    );
+    expect(screen.getByTestId("timer-countdown")).toHaveTextContent("10:00");
+
+    // Bắt đầu -> gửi POST phiên #1 là RELAX_ONLY 600s, batchOrder 1, batchSize 2
+    fireEvent.click(screen.getByRole("button", { name: "Bắt đầu" }));
+    await flushMicrotasks();
+
+    const firstPost = fetchMock.mock.calls.find(
+      (call) => call[0] === "/api/sessions" && call[1]?.method === "POST",
+    );
+    expect(firstPost).toBeDefined();
+    expect(parseFetchBody(firstPost!)).toMatchObject({
+      mode: "RELAX_ONLY",
+      relaxDurationSec: 600,
+      batchOrder: 1,
+      batchSize: 2,
+    });
+  });
+
+  it("chạy nối tiếp nhiều phiên chỉ ghi DB khi từng phiên bắt đầu, dừng sớm không tạo bản ghi cho phiên chưa chạy", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-27T10:00:00.000Z"));
+    let createdCount = 0;
+    const fetchMock = vi.fn(
+      async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+        const url = typeof input === "string" ? input : input.toString();
+        const method = init?.method ?? "GET";
+        if (url === "/api/sessions" && method === "POST") {
+          createdCount += 1;
+          return createJsonResponse({ session: { id: `batch-sess-${createdCount}` } }, 201);
+        }
+        return createJsonResponse({ session: { id: `batch-sess-${createdCount}` } }, 200);
+      },
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<TimerPage />);
+
+    // Đợt 2 phiên: FOCUS_ONLY (25p) + RELAX_ONLY (5p)
+    fireEvent.click(screen.getByRole("radio", { name: /Chỉ tập trung/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^Chỉ thư giãn$/i }));
+
+    // Bắt đầu -> CHỈ tạo 1 bản ghi cho Phiên #1
+    fireEvent.click(screen.getByRole("button", { name: "Bắt đầu" }));
+    await flushMicrotasks();
+
+    const postCallsAfterStart = fetchMock.mock.calls.filter(
+      (call) => call[0] === "/api/sessions" && call[1]?.method === "POST",
+    );
+    expect(postCallsAfterStart).toHaveLength(1);
+    const firstBody = parseFetchBody(postCallsAfterStart[0]);
+    expect(firstBody).toMatchObject({
+      mode: "FOCUS_ONLY",
+      focusDurationSec: 1500,
+      batchOrder: 1,
+      batchSize: 2,
+    });
+    expect(typeof firstBody.batchId).toBe("string");
+    expect(screen.getByTestId("timer-queue-strip")).toBeInTheDocument();
+    expect(screen.getByText("Phiên 1 / 2")).toBeInTheDocument();
+
+    // Tua hết Phiên #1 -> chốt COMPLETED cho #1 và tự động POST Phiên #2 cùng batchId
+    fireEvent.change(screen.getByLabelText("Bước nhảy (phút)"), {
+      target: { value: "25" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Tua nhanh (+25 phút)" }));
+    await flushMicrotasks();
+
+    const patchCompleted1 = fetchMock.mock.calls.find(
+      (call) =>
+        call[0] === "/api/sessions/batch-sess-1" &&
+        call[1]?.method === "PATCH" &&
+        parseFetchBody(call)?.status === "COMPLETED",
+    );
+    expect(patchCompleted1).toBeDefined();
+
+    const postCallsAfterSecond = fetchMock.mock.calls.filter(
+      (call) => call[0] === "/api/sessions" && call[1]?.method === "POST",
+    );
+    expect(postCallsAfterSecond).toHaveLength(2);
+    expect(parseFetchBody(postCallsAfterSecond[1])).toMatchObject({
+      mode: "RELAX_ONLY",
+      relaxDurationSec: 300,
+      batchId: firstBody.batchId,
+      batchOrder: 2,
+      batchSize: 2,
+    });
+    expect(screen.getByText("Phiên 2 / 2")).toBeInTheDocument();
+
+    // Tua hết Phiên #2 -> hoàn thành cả đợt
+    fireEvent.change(screen.getByLabelText("Bước nhảy (phút)"), {
+      target: { value: "5" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Tua nhanh (+5 phút)" }));
+    await flushMicrotasks();
+
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Chúc mừng! Bạn đã hoàn thành toàn bộ 2/2 phiên",
+    );
+
+    // Chạy lại đợt 2 phiên và dừng sớm ở Phiên #1 -> chỉ POST 1 bản ghi mới (không tạo Phiên #2)
+    const callsBeforeEarly = fetchMock.mock.calls.length;
+    fireEvent.click(screen.getByRole("button", { name: "Bắt đầu" }));
+    await flushMicrotasks();
+    fireEvent.click(screen.getByRole("button", { name: "Kết thúc sớm" }));
+    await flushMicrotasks();
+
+    const newPostCalls = fetchMock.mock.calls
+      .slice(callsBeforeEarly)
+      .filter((call) => call[0] === "/api/sessions" && call[1]?.method === "POST");
+    expect(newPostCalls).toHaveLength(1);
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Đã kết thúc phiên sớm (Phiên 1/2)",
+    );
+  });
+
+  it("sendBeacon khi reload giữa đợt lưu kèm batchOrder/batchSize vào localStorage", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-27T10:00:00.000Z"));
+    mockSessionFetch("sess-batch-reload");
+    const sendBeaconMock = navigator.sendBeacon as ReturnType<typeof vi.fn>;
+
+    render(<TimerPage />);
+    fireEvent.click(screen.getByRole("button", { name: /^Chỉ thư giãn$/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Bắt đầu" }));
+    await flushMicrotasks();
+
+    act(() => {
+      vi.advanceTimersByTime(60_000);
+    });
+    fireEvent(window, new Event("pagehide"));
+
+    expect(sendBeaconMock).toHaveBeenCalledTimes(1);
+    const saved = JSON.parse(
+      window.localStorage.getItem(PENDING_INTERRUPT_STORAGE_KEY) as string,
+    ) as PendingInterruptRecord;
+    expect(saved).toMatchObject({
+      sessionId: "sess-batch-reload",
+      status: "INCOMPLETE",
+      batchOrder: 1,
+      batchSize: 2,
+    });
+  });
 });

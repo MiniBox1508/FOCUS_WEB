@@ -23,6 +23,9 @@ export interface StatsSessionRecord {
   relaxProgressPct: number;
   startedAt: Date | string;
   endedAt: Date | string | null;
+  batchId?: string | null;
+  batchOrder?: number | null;
+  batchSize?: number | null;
 }
 
 export interface PeriodRange {

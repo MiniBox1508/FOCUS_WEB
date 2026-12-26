@@ -73,6 +73,324 @@ export const RELAX_PRESETS: readonly TimerPreset[] = [
 export const DEFAULT_STEP_MINUTES = 5;
 export const DEFAULT_STEP_SECONDS = DEFAULT_STEP_MINUTES * 60;
 export const MAX_DURATION_SEC = 21600;
+export const MAX_BATCH_SESSIONS = 20;
+export const DEFAULT_FOCUS_MINUTES = 25;
+export const DEFAULT_RELAX_MINUTES = 5;
+
+const DEFAULT_MAX_DURATION_MINUTES = MAX_DURATION_SEC / 60;
+
+export interface SessionDraftItem {
+  id: string;
+  mode: SessionMode;
+  focusMinutes: number;
+  relaxMinutes: number;
+  isFocusCustom: boolean;
+  isRelaxCustom: boolean;
+  customFocusInput: string;
+  customRelaxInput: string;
+  isConfigured: boolean;
+  copyFromPrevious: boolean;
+}
+
+export interface SessionQueueConfigItem {
+  id: string;
+  mode: SessionMode;
+  focusDurationSec: number;
+  relaxDurationSec: number;
+}
+
+export type QueueItemRuntimeStatus =
+  | "PENDING"
+  | "RUNNING"
+  | "COMPLETED"
+  | "INCOMPLETE";
+
+export interface PreviousSameModeMatch {
+  item: SessionDraftItem;
+  index: number;
+}
+
+let draftIdSequence = 1;
+
+export function parseTimerMinutesValue(
+  raw: string,
+  maxMinutes: number = DEFAULT_MAX_DURATION_MINUTES,
+): number | null {
+  const trimmed = raw.trim();
+  if (trimmed === "") {
+    return null;
+  }
+  const num = Number(trimmed);
+  if (!Number.isFinite(num) || num < 1 || num > maxMinutes) {
+    return null;
+  }
+  return num;
+}
+
+export function createDefaultSessionDraft(
+  mode: SessionMode = "BOTH",
+  id?: string,
+): SessionDraftItem {
+  return {
+    id: id ?? `draft-${draftIdSequence++}`,
+    mode,
+    focusMinutes: DEFAULT_FOCUS_MINUTES,
+    relaxMinutes: DEFAULT_RELAX_MINUTES,
+    isFocusCustom: false,
+    isRelaxCustom: false,
+    customFocusInput: String(DEFAULT_FOCUS_MINUTES),
+    customRelaxInput: String(DEFAULT_RELAX_MINUTES),
+    isConfigured: false,
+    copyFromPrevious: false,
+  };
+}
+
+export function validateSingleSessionDraft(
+  item: SessionDraftItem,
+  maxMinutes: number = DEFAULT_MAX_DURATION_MINUTES,
+):
+  | { ok: true; focusMinutes: number; relaxMinutes: number }
+  | { ok: false; error: string } {
+  const needsFocus = item.mode === "FOCUS_ONLY" || item.mode === "BOTH";
+  const needsRelax = item.mode === "RELAX_ONLY" || item.mode === "BOTH";
+
+  let focusMinutes = 0;
+  if (needsFocus) {
+    const resolved = item.isFocusCustom
+      ? parseTimerMinutesValue(item.customFocusInput, maxMinutes)
+      : item.focusMinutes;
+    if (
+      resolved === null ||
+      !Number.isFinite(resolved) ||
+      resolved < 1 ||
+      resolved > maxMinutes
+    ) {
+      return {
+        ok: false,
+        error: `Thời gian tập trung phải từ 1 đến ${maxMinutes} phút`,
+      };
+    }
+    focusMinutes = resolved;
+  }
+
+  let relaxMinutes = 0;
+  if (needsRelax) {
+    const resolved = item.isRelaxCustom
+      ? parseTimerMinutesValue(item.customRelaxInput, maxMinutes)
+      : item.relaxMinutes;
+    if (
+      resolved === null ||
+      !Number.isFinite(resolved) ||
+      resolved < 1 ||
+      resolved > maxMinutes
+    ) {
+      return {
+        ok: false,
+        error: `Thời gian thư giãn phải từ 1 đến ${maxMinutes} phút`,
+      };
+    }
+    relaxMinutes = resolved;
+  }
+
+  return { ok: true, focusMinutes, relaxMinutes };
+}
+
+export function findPreviousConfiguredSameMode(
+  items: readonly SessionDraftItem[],
+  index: number,
+  maxMinutes: number = DEFAULT_MAX_DURATION_MINUTES,
+): PreviousSameModeMatch | null {
+  if (index <= 0 || index >= items.length) {
+    return null;
+  }
+
+  const target = items[index];
+  for (let i = index - 1; i >= 0; i -= 1) {
+    const candidate = items[i];
+    if (candidate.mode !== target.mode || !candidate.isConfigured) {
+      continue;
+    }
+    const validation = validateSingleSessionDraft(candidate, maxMinutes);
+    if (validation.ok) {
+      return { item: candidate, index: i };
+    }
+  }
+
+  return null;
+}
+
+function copyDurationFields(
+  target: SessionDraftItem,
+  source: SessionDraftItem,
+): SessionDraftItem {
+  return {
+    ...target,
+    focusMinutes: source.focusMinutes,
+    relaxMinutes: source.relaxMinutes,
+    isFocusCustom: source.isFocusCustom,
+    isRelaxCustom: source.isRelaxCustom,
+    customFocusInput: source.customFocusInput,
+    customRelaxInput: source.customRelaxInput,
+  };
+}
+
+export function syncCopiedSessions(
+  items: readonly SessionDraftItem[],
+  maxMinutes: number = DEFAULT_MAX_DURATION_MINUTES,
+): SessionDraftItem[] {
+  const result = items.map((item) => ({ ...item }));
+
+  for (let i = 0; i < result.length; i += 1) {
+    const current = result[i];
+    if (!current.copyFromPrevious) {
+      continue;
+    }
+
+    const match = findPreviousConfiguredSameMode(result, i, maxMinutes);
+    if (!match) {
+      result[i] = { ...current, copyFromPrevious: false };
+      continue;
+    }
+
+    result[i] = copyDurationFields(current, match.item);
+  }
+
+  return result;
+}
+
+export function applyCopyFromPrevious(
+  items: readonly SessionDraftItem[],
+  index: number,
+  enabled: boolean,
+  maxMinutes: number = DEFAULT_MAX_DURATION_MINUTES,
+): SessionDraftItem[] {
+  if (index < 0 || index >= items.length) {
+    return items.map((item) => ({ ...item }));
+  }
+
+  if (!enabled) {
+    return items.map((item, i) =>
+      i === index ? { ...item, copyFromPrevious: false } : { ...item },
+    );
+  }
+
+  const match = findPreviousConfiguredSameMode(items, index, maxMinutes);
+  if (!match) {
+    return items.map((item, i) =>
+      i === index ? { ...item, copyFromPrevious: false } : { ...item },
+    );
+  }
+
+  const updated = items.map((item, i) =>
+    i === index
+      ? { ...copyDurationFields(item, match.item), copyFromPrevious: true }
+      : { ...item },
+  );
+
+  return syncCopiedSessions(updated, maxMinutes);
+}
+
+export function reorderSessionDrafts(
+  items: readonly SessionDraftItem[],
+  fromIndex: number,
+  toIndex: number,
+  maxMinutes: number = DEFAULT_MAX_DURATION_MINUTES,
+): SessionDraftItem[] {
+  if (
+    fromIndex < 0 ||
+    fromIndex >= items.length ||
+    toIndex < 0 ||
+    toIndex >= items.length ||
+    fromIndex === toIndex
+  ) {
+    return items.map((item) => ({ ...item }));
+  }
+
+  const prevSourceIdByItemId = new Map<string, string>();
+  for (let i = 0; i < items.length; i += 1) {
+    if (items[i].copyFromPrevious) {
+      const prevMatch = findPreviousConfiguredSameMode(items, i, maxMinutes);
+      if (prevMatch) {
+        prevSourceIdByItemId.set(items[i].id, prevMatch.item.id);
+      }
+    }
+  }
+
+  const next = items.map((item) => ({ ...item }));
+  const [moved] = next.splice(fromIndex, 1);
+  next.splice(toIndex, 0, moved);
+
+  for (let i = 0; i < next.length; i += 1) {
+    if (!next[i].copyFromPrevious) {
+      continue;
+    }
+
+    const prevSourceId = prevSourceIdByItemId.get(next[i].id);
+    const newMatch = findPreviousConfiguredSameMode(next, i, maxMinutes);
+    if (!newMatch || newMatch.item.id !== prevSourceId) {
+      next[i] = { ...next[i], copyFromPrevious: false };
+    }
+  }
+
+  return syncCopiedSessions(next, maxMinutes);
+}
+
+export function validateSessionDrafts(
+  items: readonly SessionDraftItem[],
+  maxMinutes: number = DEFAULT_MAX_DURATION_MINUTES,
+):
+  | { ok: true; configs: SessionQueueConfigItem[] }
+  | { ok: false; itemIndex: number; error: string } {
+  if (items.length === 0) {
+    return {
+      ok: false,
+      itemIndex: 0,
+      error: "Vui lòng thêm ít nhất 1 phiên để bắt đầu",
+    };
+  }
+
+  if (items.length > MAX_BATCH_SESSIONS) {
+    return {
+      ok: false,
+      itemIndex: 0,
+      error: `Chỉ có thể thiết lập tối đa ${MAX_BATCH_SESSIONS} phiên mỗi đợt`,
+    };
+  }
+
+  const configs: SessionQueueConfigItem[] = [];
+  for (let i = 0; i < items.length; i += 1) {
+    const item = items[i];
+    const validation = validateSingleSessionDraft(item, maxMinutes);
+    if (!validation.ok) {
+      return {
+        ok: false,
+        itemIndex: i,
+        error: items.length > 1 ? `Phiên #${i + 1}: ${validation.error}` : validation.error,
+      };
+    }
+
+    configs.push({
+      id: item.id,
+      mode: item.mode,
+      focusDurationSec: Math.round(validation.focusMinutes * 60),
+      relaxDurationSec: Math.round(validation.relaxMinutes * 60),
+    });
+  }
+
+  return { ok: true, configs };
+}
+
+export function formatSessionDurationSummary(
+  item: Pick<SessionDraftItem, "mode" | "focusMinutes" | "relaxMinutes">,
+): string {
+  if (item.mode === "FOCUS_ONLY") {
+    return `${item.focusMinutes}p tập trung`;
+  }
+  if (item.mode === "RELAX_ONLY") {
+    return `${item.relaxMinutes}p thư giãn`;
+  }
+  return `${item.focusMinutes}p tập trung · ${item.relaxMinutes}p thư giãn`;
+}
 
 export function clamp(value: number, min: number, max: number): number {
   if (min > max) {

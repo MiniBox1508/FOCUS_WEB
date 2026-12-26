@@ -1,68 +1,60 @@
 "use client";
 
-import { Brain, Coffee, Layers, Lock } from "lucide-react";
+import { useRef, useState, type DragEvent } from "react";
+import { Lock, Plus } from "lucide-react";
 import {
-  FOCUS_PRESETS,
-  RELAX_PRESETS,
+  MAX_BATCH_SESSIONS,
+  findPreviousConfiguredSameMode,
+  type SessionDraftItem,
   type SessionMode,
 } from "@/lib/timer";
 import { MAX_DURATION_MINUTES } from "@/hooks/useTimerSession";
+import { MODE_OPTIONS, SessionDraftCard } from "./SessionDraftCard";
 
 interface TimerSettingsProps {
-  mode: SessionMode;
-  focusMinutes: number;
-  relaxMinutes: number;
-  isFocusCustom: boolean;
-  isRelaxCustom: boolean;
-  customFocusInput: string;
-  customRelaxInput: string;
+  draftSessions: SessionDraftItem[];
+  expandedSessionId: string | null;
   settingsError: string | null;
   disabled: boolean;
-  onModeChange: (mode: SessionMode) => void;
-  onSelectFocusPreset: (minutes: number) => void;
-  onEnableFocusCustom: () => void;
-  onCustomFocusInputChange: (value: string) => void;
-  onSelectRelaxPreset: (minutes: number) => void;
-  onEnableRelaxCustom: () => void;
-  onCustomRelaxInputChange: (value: string) => void;
+  onAddSession: (mode: SessionMode) => void;
+  onRemoveSession: (id: string) => void;
+  onToggleExpand: (id: string) => void;
+  onConfirmSession: (id: string) => void;
+  onModeChange: (id: string, mode: SessionMode) => void;
+  onSelectFocusPreset: (id: string, minutes: number) => void;
+  onEnableFocusCustom: (id: string) => void;
+  onCustomFocusInputChange: (id: string, value: string) => void;
+  onSelectRelaxPreset: (id: string, minutes: number) => void;
+  onEnableRelaxCustom: (id: string) => void;
+  onCustomRelaxInputChange: (id: string, value: string) => void;
+  onToggleCopyFromPrevious: (id: string, checked: boolean) => void;
+  onReorderSessions: (fromIndex: number, toIndex: number) => void;
 }
 
-const MODE_OPTIONS: ReadonlyArray<{
-  value: SessionMode;
-  label: string;
-  description: string;
-  icon: typeof Brain;
-}> = [
-  {
-    value: "FOCUS_ONLY",
-    label: "Chỉ tập trung",
-    description: "Một phiên làm việc sâu",
-    icon: Brain,
-  },
-  {
-    value: "RELAX_ONLY",
-    label: "Chỉ thư giãn",
-    description: "Nghỉ ngắn phục hồi năng lượng",
-    icon: Coffee,
-  },
-  {
-    value: "BOTH",
-    label: "Cả tập trung & thư giãn",
-    description: "Tự động chuyển sang thư giãn khi hết giờ",
-    icon: Layers,
-  },
-];
+function formatTotalMinutesLabel(draftSessions: readonly SessionDraftItem[]): string {
+  const totalMinutes = draftSessions.reduce((sum, item) => {
+    const focus = item.mode === "RELAX_ONLY" ? 0 : item.focusMinutes;
+    const relax = item.mode === "FOCUS_ONLY" ? 0 : item.relaxMinutes;
+    return sum + focus + relax;
+  }, 0);
+
+  if (totalMinutes < 60) {
+    return `${totalMinutes} phút`;
+  }
+  const hours = Math.floor(totalMinutes / 60);
+  const mins = totalMinutes % 60;
+  return mins === 0 ? `${hours} giờ` : `${hours} giờ ${mins}p`;
+}
 
 export function TimerSettings({
-  mode,
-  focusMinutes,
-  relaxMinutes,
-  isFocusCustom,
-  isRelaxCustom,
-  customFocusInput,
-  customRelaxInput,
+  draftSessions,
+  expandedSessionId,
   settingsError,
   disabled,
+  onAddSession,
+  onRemoveSession,
+  onToggleExpand,
+  onConfirmSession,
   onModeChange,
   onSelectFocusPreset,
   onEnableFocusCustom,
@@ -70,19 +62,89 @@ export function TimerSettings({
   onSelectRelaxPreset,
   onEnableRelaxCustom,
   onCustomRelaxInputChange,
+  onToggleCopyFromPrevious,
+  onReorderSessions,
 }: TimerSettingsProps) {
-  const showFocus = mode === "FOCUS_ONLY" || mode === "BOTH";
-  const showRelax = mode === "RELAX_ONLY" || mode === "BOTH";
+  const [draggingIndex, setDraggingIndex] = useState<number | null>(null);
+  const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
+  const draggingIndexRef = useRef<number | null>(null);
+
+  const isMaxReached = draftSessions.length >= MAX_BATCH_SESSIONS;
+
+  const handleDragStart = (index: number, e: DragEvent<HTMLDivElement>) => {
+    if (disabled) {
+      e.preventDefault();
+      return;
+    }
+    draggingIndexRef.current = index;
+    setDraggingIndex(index);
+    if (e.dataTransfer) {
+      e.dataTransfer.effectAllowed = "move";
+      try {
+        e.dataTransfer.setData("text/plain", String(index));
+      } catch {
+        // Ignore jsdom / restricted dataTransfer errors
+      }
+    }
+  };
+
+  const handleDragOver = (index: number, e: DragEvent<HTMLDivElement>) => {
+    if (disabled) {
+      return;
+    }
+    e.preventDefault();
+    if (e.dataTransfer) {
+      e.dataTransfer.dropEffect = "move";
+    }
+    if (draggingIndexRef.current !== null && draggingIndexRef.current !== index) {
+      setDragOverIndex(index);
+    }
+  };
+
+  const handleDrop = (targetIndex: number, e: DragEvent<HTMLDivElement>) => {
+    if (disabled) {
+      return;
+    }
+    e.preventDefault();
+
+    let sourceIndex = draggingIndexRef.current;
+    if (sourceIndex === null && e.dataTransfer) {
+      const raw = e.dataTransfer.getData("text/plain");
+      if (raw !== "") {
+        const parsed = Number(raw);
+        if (Number.isInteger(parsed)) {
+          sourceIndex = parsed;
+        }
+      }
+    }
+
+    if (sourceIndex !== null && sourceIndex !== targetIndex) {
+      onReorderSessions(sourceIndex, targetIndex);
+    }
+
+    draggingIndexRef.current = null;
+    setDraggingIndex(null);
+    setDragOverIndex(null);
+  };
+
+  const handleDragEnd = () => {
+    draggingIndexRef.current = null;
+    setDraggingIndex(null);
+    setDragOverIndex(null);
+  };
 
   return (
-    <div className="space-y-6 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
+    <div className="space-y-5 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
       <div className="flex items-start justify-between gap-3">
         <div>
           <h2 className="text-lg font-semibold text-slate-900">
             Thiết lập phiên
           </h2>
           <p className="mt-0.5 text-sm text-slate-500">
-            Chọn chế độ và thời lượng trước khi bắt đầu.
+            {draftSessions.length} phiên · Tổng dự kiến{" "}
+            <span className="font-semibold text-slate-700">
+              {formatTotalMinutesLabel(draftSessions)}
+            </span>
           </p>
         </div>
         {disabled && (
@@ -99,221 +161,93 @@ export function TimerSettings({
         </p>
       )}
 
-      {/* Chế độ phiên */}
-      <div className="space-y-2.5">
-        <span className="block text-sm font-medium text-slate-700">
-          Chế độ phiên
-        </span>
-        <div
-          role="radiogroup"
-          aria-label="Chế độ phiên"
-          className="grid grid-cols-1 gap-2"
-        >
-          {MODE_OPTIONS.map((option) => {
-            const Icon = option.icon;
-            const selected = mode === option.value;
-            return (
-              <button
-                key={option.value}
-                type="button"
-                role="radio"
-                aria-checked={selected}
-                disabled={disabled}
-                onClick={() => onModeChange(option.value)}
-                className={`flex items-center gap-3 rounded-xl border px-3.5 py-3 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 disabled:cursor-not-allowed disabled:opacity-60 ${
-                  selected
-                    ? "border-indigo-600 bg-indigo-50 text-indigo-900"
-                    : "border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50"
-                }`}
-              >
-                <span
-                  className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ${
-                    selected
-                      ? "bg-indigo-600 text-white"
-                      : "bg-slate-100 text-slate-500"
-                  }`}
-                >
-                  <Icon className="h-4 w-4" aria-hidden="true" />
-                </span>
-                <span className="min-w-0">
-                  <span className="block text-sm font-semibold">
-                    {option.label}
-                  </span>
-                  <span
-                    className={`block text-xs ${
-                      selected ? "text-indigo-700" : "text-slate-500"
-                    }`}
-                  >
-                    {option.description}
-                  </span>
-                </span>
-              </button>
-            );
-          })}
+      {/* Thanh thêm phiên nhanh */}
+      <div className="space-y-2">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+            Thêm phiên (tối đa {MAX_BATCH_SESSIONS})
+          </span>
+          {draftSessions.length > 1 && (
+            <span className="text-[11px] text-slate-400">
+              Kéo thả để đổi thứ tự
+            </span>
+          )}
+        </div>
+        <div className="flex flex-wrap gap-2">
+          {MODE_OPTIONS.map((option) => (
+            <button
+              key={option.value}
+              type="button"
+              disabled={disabled || isMaxReached}
+              onClick={() => onAddSession(option.value)}
+              className="inline-flex items-center gap-1 rounded-lg border border-dashed border-slate-300 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:border-indigo-400 hover:bg-indigo-50 hover:text-indigo-700 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{option.label}</span>
+            </button>
+          ))}
         </div>
       </div>
 
-      {/* Thời gian tập trung */}
-      {showFocus && (
-        <section
-          data-testid="focus-settings-section"
-          aria-labelledby="focus-duration-heading"
-          className="space-y-3 border-t border-slate-100 pt-5"
-        >
-          <div className="flex items-center gap-2">
-            <span className="h-2.5 w-2.5 rounded-full bg-indigo-600" aria-hidden="true" />
-            <h3
-              id="focus-duration-heading"
-              className="text-sm font-semibold text-slate-800"
-            >
-              Thời gian tập trung
-            </h3>
-          </div>
-
-          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-            {FOCUS_PRESETS.map((preset) => {
-              const selected = !isFocusCustom && focusMinutes === preset.minutes;
-              return (
-                <button
-                  key={preset.minutes}
-                  type="button"
-                  disabled={disabled}
-                  aria-pressed={selected}
-                  onClick={() => onSelectFocusPreset(preset.minutes)}
-                  className={`rounded-xl border px-3 py-2 text-sm font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
-                    selected
-                      ? "border-indigo-600 bg-indigo-600 text-white shadow-sm"
-                      : "border-slate-200 bg-white text-slate-700 hover:border-indigo-300 hover:bg-indigo-50"
-                  }`}
-                >
-                  {preset.label}
-                </button>
-              );
-            })}
-            <button
-              type="button"
+      {/* Danh sách dọc các phiên kéo thả */}
+      <div
+        data-testid="session-draft-list"
+        className="space-y-2.5"
+        aria-label="Danh sách thứ tự các phiên"
+      >
+        {draftSessions.map((item, index) => {
+          const previousSameMode = findPreviousConfiguredSameMode(
+            draftSessions,
+            index,
+            MAX_DURATION_MINUTES,
+          );
+          return (
+            <SessionDraftCard
+              key={item.id}
+              item={item}
+              index={index}
+              totalCount={draftSessions.length}
+              isExpanded={expandedSessionId === item.id}
               disabled={disabled}
-              aria-pressed={isFocusCustom}
-              onClick={onEnableFocusCustom}
-              className={`rounded-xl border px-3 py-2 text-sm font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
-                isFocusCustom
-                  ? "border-indigo-600 bg-indigo-600 text-white shadow-sm"
-                  : "border-dashed border-slate-300 bg-slate-50 text-slate-700 hover:border-indigo-400 hover:bg-indigo-50"
-              }`}
-            >
-              Tự chỉ định
-            </button>
-          </div>
-
-          {isFocusCustom && (
-            <div className="space-y-1.5 pt-1">
-              <label
-                htmlFor="custom-focus-minutes"
-                className="block text-xs font-medium text-slate-600"
-              >
-                Số phút tập trung tự chỉ định
-              </label>
-              <div className="flex items-center gap-2">
-                <input
-                  id="custom-focus-minutes"
-                  type="number"
-                  min={1}
-                  max={MAX_DURATION_MINUTES}
-                  step={1}
-                  disabled={disabled}
-                  value={customFocusInput}
-                  onChange={(e) => onCustomFocusInputChange(e.target.value)}
-                  className="w-32 rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium text-slate-900 focus:border-indigo-600 focus:outline-none focus:ring-2 focus:ring-indigo-100 disabled:cursor-not-allowed disabled:bg-slate-100"
-                />
-                <span className="text-sm text-slate-500">
-                  phút (1–{MAX_DURATION_MINUTES})
-                </span>
-              </div>
-            </div>
-          )}
-        </section>
-      )}
-
-      {/* Thời gian thư giãn */}
-      {showRelax && (
-        <section
-          data-testid="relax-settings-section"
-          aria-labelledby="relax-duration-heading"
-          className="space-y-3 border-t border-slate-100 pt-5"
-        >
-          <div className="flex items-center gap-2">
-            <span className="h-2.5 w-2.5 rounded-full bg-emerald-500" aria-hidden="true" />
-            <h3
-              id="relax-duration-heading"
-              className="text-sm font-semibold text-slate-800"
-            >
-              Thời gian thư giãn
-            </h3>
-          </div>
-
-          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-            {RELAX_PRESETS.map((preset) => {
-              const selected = !isRelaxCustom && relaxMinutes === preset.minutes;
-              return (
-                <button
-                  key={preset.minutes}
-                  type="button"
-                  disabled={disabled}
-                  aria-pressed={selected}
-                  onClick={() => onSelectRelaxPreset(preset.minutes)}
-                  className={`rounded-xl border px-3 py-2 text-sm font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
-                    selected
-                      ? "border-emerald-600 bg-emerald-600 text-white shadow-sm"
-                      : "border-slate-200 bg-white text-slate-700 hover:border-emerald-300 hover:bg-emerald-50"
-                  }`}
-                >
-                  {preset.label}
-                </button>
-              );
-            })}
-            <button
-              type="button"
-              disabled={disabled}
-              aria-pressed={isRelaxCustom}
-              onClick={onEnableRelaxCustom}
-              className={`rounded-xl border px-3 py-2 text-sm font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
-                isRelaxCustom
-                  ? "border-emerald-600 bg-emerald-600 text-white shadow-sm"
-                  : "border-dashed border-slate-300 bg-slate-50 text-slate-700 hover:border-emerald-400 hover:bg-emerald-50"
-              }`}
-            >
-              Tự chỉ định
-            </button>
-          </div>
-
-          {isRelaxCustom && (
-            <div className="space-y-1.5 pt-1">
-              <label
-                htmlFor="custom-relax-minutes"
-                className="block text-xs font-medium text-slate-600"
-              >
-                Số phút thư giãn tự chỉ định
-              </label>
-              <div className="flex items-center gap-2">
-                <input
-                  id="custom-relax-minutes"
-                  type="number"
-                  min={1}
-                  max={MAX_DURATION_MINUTES}
-                  step={1}
-                  disabled={disabled}
-                  value={customRelaxInput}
-                  onChange={(e) => onCustomRelaxInputChange(e.target.value)}
-                  className="w-32 rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-100 disabled:cursor-not-allowed disabled:bg-slate-100"
-                />
-                <span className="text-sm text-slate-500">
-                  phút (1–{MAX_DURATION_MINUTES})
-                </span>
-              </div>
-            </div>
-          )}
-        </section>
-      )}
+              previousSameMode={previousSameMode}
+              isDragging={draggingIndex === index}
+              isDragOver={dragOverIndex === index}
+              onDragStart={(e) => handleDragStart(index, e)}
+              onDragOver={(e) => handleDragOver(index, e)}
+              onDragLeave={() => {
+                setDragOverIndex((current) =>
+                  current === index ? null : current,
+                );
+              }}
+              onDrop={(e) => handleDrop(index, e)}
+              onDragEnd={handleDragEnd}
+              onToggleExpand={() => onToggleExpand(item.id)}
+              onMoveUp={() => onReorderSessions(index, index - 1)}
+              onMoveDown={() => onReorderSessions(index, index + 1)}
+              onRemove={() => onRemoveSession(item.id)}
+              onModeChange={(mode) => onModeChange(item.id, mode)}
+              onSelectFocusPreset={(minutes) =>
+                onSelectFocusPreset(item.id, minutes)
+              }
+              onEnableFocusCustom={() => onEnableFocusCustom(item.id)}
+              onCustomFocusInputChange={(value) =>
+                onCustomFocusInputChange(item.id, value)
+              }
+              onSelectRelaxPreset={(minutes) =>
+                onSelectRelaxPreset(item.id, minutes)
+              }
+              onEnableRelaxCustom={() => onEnableRelaxCustom(item.id)}
+              onCustomRelaxInputChange={(value) =>
+                onCustomRelaxInputChange(item.id, value)
+              }
+              onToggleCopyFromPrevious={(checked) =>
+                onToggleCopyFromPrevious(item.id, checked)
+              }
+              onConfirm={() => onConfirmSession(item.id)}
+            />
+          );
+        })}
+      </div>
 
       {settingsError && (
         <div

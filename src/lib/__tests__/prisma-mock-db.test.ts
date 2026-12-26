@@ -107,6 +107,9 @@ function createInMemoryMockDb(): MockDbClient {
           relaxProgressPct: data.relaxProgressPct,
           startedAt: data.startedAt,
           endedAt: data.endedAt,
+          batchId: data.batchId ?? null,
+          batchOrder: data.batchOrder ?? null,
+          batchSize: data.batchSize ?? null,
           createdAt: data.createdAt ?? now,
           updatedAt: data.updatedAt ?? now,
         };
@@ -178,6 +181,9 @@ describe("Prisma singleton, schema contract, mock DB CRUD, and migration SQL", (
       "relaxProgressPct",
       "startedAt",
       "endedAt",
+      "batchId",
+      "batchOrder",
+      "batchSize",
       "createdAt",
       "updatedAt",
     ]);
@@ -253,6 +259,9 @@ describe("Prisma singleton, schema contract, mock DB CRUD, and migration SQL", (
         relaxProgressPct: 0,
         startedAt: new Date("2026-12-25T08:00:00.000Z"),
         endedAt: new Date("2026-12-25T08:25:00.000Z"),
+        batchId: null,
+        batchOrder: null,
+        batchSize: null,
       },
     });
 
@@ -270,6 +279,9 @@ describe("Prisma singleton, schema contract, mock DB CRUD, and migration SQL", (
         relaxProgressPct: 50,
         startedAt: new Date("2026-12-25T09:00:00.000Z"),
         endedAt: new Date("2026-12-25T09:05:00.000Z"),
+        batchId: "batch-1",
+        batchOrder: 1,
+        batchSize: 2,
       },
     });
 
@@ -287,6 +299,9 @@ describe("Prisma singleton, schema contract, mock DB CRUD, and migration SQL", (
         relaxProgressPct: 60,
         startedAt: new Date("2026-12-25T10:00:00.000Z"),
         endedAt: new Date("2026-12-25T10:33:00.000Z"),
+        batchId: "batch-1",
+        batchOrder: 2,
+        batchSize: 2,
       },
     });
 
@@ -333,5 +348,20 @@ describe("Prisma singleton, schema contract, mock DB CRUD, and migration SQL", (
     expect(sqlContent).toContain('CREATE INDEX "focus_sessions_status_idx"');
     expect(sqlContent).toContain('CREATE UNIQUE INDEX "wheel_options_label_key"');
     expect(sqlContent).not.toContain("warn The configuration property");
+
+    const batchSqlContent = fs.readFileSync(
+      path.join(
+        migrationsDir,
+        "20261227000000_add_session_batch_fields",
+        "migration.sql",
+      ),
+      "utf8",
+    );
+    expect(batchSqlContent).toContain('ADD COLUMN "batch_id" TEXT');
+    expect(batchSqlContent).toContain('ADD COLUMN "batch_order" INTEGER');
+    expect(batchSqlContent).toContain('ADD COLUMN "batch_size" INTEGER');
+    expect(batchSqlContent).toContain(
+      'CREATE INDEX "focus_sessions_batch_id_batch_order_idx"',
+    );
   });
 });

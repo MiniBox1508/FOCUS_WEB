@@ -8,6 +8,7 @@ import {
 import { prisma } from "@/lib/prisma";
 import {
   evaluateSessionProgress,
+  MAX_BATCH_SESSIONS,
   MAX_DURATION_SEC,
   SESSION_MODES,
 } from "@/lib/timer";
@@ -18,6 +19,9 @@ const createSessionSchema = z
     focusDurationSec: z.number().int().min(0).max(MAX_DURATION_SEC).default(0),
     relaxDurationSec: z.number().int().min(0).max(MAX_DURATION_SEC).default(0),
     startedAt: z.string().datetime().optional(),
+    batchId: z.string().trim().min(1).max(128).optional(),
+    batchOrder: z.number().int().min(1).max(MAX_BATCH_SESSIONS).optional(),
+    batchSize: z.number().int().min(1).max(MAX_BATCH_SESSIONS).optional(),
   })
   .superRefine((data, ctx) => {
     if (
@@ -40,11 +44,37 @@ const createSessionSchema = z
         message: "Thời gian thư giãn phải lớn hơn 0",
       });
     }
+
+    const hasAnyBatchField =
+      data.batchId !== undefined ||
+      data.batchOrder !== undefined ||
+      data.batchSize !== undefined;
+    if (hasAnyBatchField) {
+      if (
+        data.batchId === undefined ||
+        data.batchOrder === undefined ||
+        data.batchSize === undefined
+      ) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["batchId"],
+          message:
+            "Thông tin đợt phiên phải cung cấp đầy đủ batchId, batchOrder và batchSize",
+        });
+      } else if (data.batchOrder > data.batchSize) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["batchOrder"],
+          message: "Thứ tự phiên trong đợt không được lớn hơn tổng số phiên",
+        });
+      }
+    }
   });
 
 const listQuerySchema = z.object({
   status: z.enum(["IN_PROGRESS", "COMPLETED", "INCOMPLETE"]).optional(),
   mode: z.enum(SESSION_MODES).optional(),
+  batchId: z.string().trim().min(1).max(128).optional(),
   limit: z.coerce.number().int().min(1).max(200).default(50),
 });
 
@@ -59,7 +89,15 @@ export async function POST(request: Request) {
     return validationErrorResponse(parsed.error);
   }
 
-  const { mode, focusDurationSec, relaxDurationSec, startedAt } = parsed.data;
+  const {
+    mode,
+    focusDurationSec,
+    relaxDurationSec,
+    startedAt,
+    batchId,
+    batchOrder,
+    batchSize,
+  } = parsed.data;
   const snapshot = evaluateSessionProgress({
     mode,
     focusDurationSec,
@@ -83,6 +121,9 @@ export async function POST(request: Request) {
       relaxProgressPct: snapshot.relaxProgressPct,
       startedAt: startedAt ? new Date(startedAt) : new Date(),
       endedAt: null,
+      batchId: batchId ?? null,
+      batchOrder: batchOrder ?? null,
+      batchSize: batchSize ?? null,
     },
   });
 
@@ -101,6 +142,10 @@ export async function GET(request: Request) {
   if (modeParam !== null) {
     rawQuery.mode = modeParam;
   }
+  const batchIdParam = searchParams.get("batchId");
+  if (batchIdParam !== null) {
+    rawQuery.batchId = batchIdParam;
+  }
   const limitParam = searchParams.get("limit");
   if (limitParam !== null) {
     rawQuery.limit = limitParam;
@@ -114,6 +159,7 @@ export async function GET(request: Request) {
   const where: {
     status?: "IN_PROGRESS" | "COMPLETED" | "INCOMPLETE";
     mode?: "FOCUS_ONLY" | "RELAX_ONLY" | "BOTH";
+    batchId?: string;
   } = {};
 
   if (parsed.data.status) {
@@ -122,10 +168,15 @@ export async function GET(request: Request) {
   if (parsed.data.mode) {
     where.mode = parsed.data.mode;
   }
+  if (parsed.data.batchId) {
+    where.batchId = parsed.data.batchId;
+  }
 
   const sessions = await prisma.focusSession.findMany({
     where,
-    orderBy: { startedAt: "desc" },
+    orderBy: parsed.data.batchId
+      ? { batchOrder: "asc" }
+      : { startedAt: "desc" },
     take: parsed.data.limit,
   });
 

@@ -71,6 +71,9 @@ function createSampleSessions(): StatsSessionRecord[] {
       relaxProgressPct: 50,
       startedAt: "2026-12-25T09:00:00.000Z",
       endedAt: "2026-12-25T09:35:00.000Z",
+      batchId: "batch-xyz",
+      batchOrder: 1,
+      batchSize: 2,
     },
     {
       id: "sess-relax-incomplete",
@@ -273,7 +276,9 @@ describe("StatsPage", () => {
       "session-item-sess-both-incomplete",
     );
     expect(bothIncompleteItem).toHaveTextContent("Cả hai");
+    expect(bothIncompleteItem).toHaveTextContent("Đợt · Phiên 1/2");
     expect(bothIncompleteItem).toHaveTextContent("Chưa hoàn thành");
+    expect(focusDoneItem).not.toHaveTextContent("Đợt · Phiên");
     expect(
       within(bothIncompleteItem).getByTestId(
         "session-sess-both-incomplete-focus",
