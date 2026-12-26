@@ -6,7 +6,8 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import TimerPage from "@/app/timer/page";
+import { AuthProvider } from "@/components/AuthProvider";
+import { TimerPageClient } from "@/components/timer/TimerPageClient";
 import { Navbar } from "@/components/Navbar";
 import { SoundProvider } from "@/components/SoundProvider";
 import * as soundModule from "@/lib/sound";
@@ -15,8 +16,24 @@ import {
   type PendingInterruptRecord,
 } from "@/hooks/useTimerSession";
 
+const TEST_USER = {
+  id: "user-1",
+  username: "user1@gmail.com",
+  email: "user1@gmail.com",
+  role: "USER" as const,
+};
+
+function TimerPage() {
+  return (
+    <AuthProvider initialUser={TEST_USER}>
+      <TimerPageClient />
+    </AuthProvider>
+  );
+}
+
 vi.mock("next/navigation", () => ({
   usePathname: () => "/timer",
+  useRouter: () => ({ push: vi.fn(), refresh: vi.fn() }),
 }));
 
 function createJsonResponse(body: unknown, status = 200): Response {
@@ -903,5 +920,30 @@ describe("TimerPage", () => {
       batchOrder: 1,
       batchSize: 2,
     });
+  });
+});
+
+describe("TimerPage guest mode", () => {
+  it("runs timer without calling any session database API when unauthenticated", async () => {
+    window.localStorage.clear();
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(
+      <AuthProvider initialUser={null}>
+        <TimerPageClient />
+      </AuthProvider>,
+    );
+
+    expect(screen.getByText(/chế độ khách/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Bắt đầu" }));
+    await flushMicrotasks();
+
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Kết thúc sớm" }));
+    await flushMicrotasks();
+
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });

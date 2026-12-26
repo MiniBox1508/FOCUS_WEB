@@ -3,8 +3,12 @@ node_modules/
 out/
 coverage/
 .env
-.env.local
-.env.*.local
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.crt
 *.log
 .DS_Store
 *.tsbuildinfo

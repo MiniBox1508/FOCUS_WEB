@@ -326,3 +326,81 @@
   - Xác nhận `npx prisma validate`, `npx prisma generate`, `npm run typecheck`, `npm test`, `npm run build` đều pass, cập nhật kết quả vào `PLAN.md`, rồi commit & push lên `focus-web main`.
 
 > ✅ Kết quả kiểm thử Phần 11: `npx prisma validate` (passed), `npx prisma generate` (passed — Prisma Client v6.19.3), `npm run typecheck` (passed), `npm test` (14/14 files, 92/92 passed — bao gồm 13/13 trong `timer.test.ts`, 5/5 trong `prisma-mock-db.test.ts`, 4/4 trong `sessions.test.ts`, 16/16 trong `TimerPage.test.tsx`, 4/4 trong `StatsPage.test.tsx`), `npm run build` (passed — Next.js 15.5.31, `/timer` 16.1 kB / 122 kB, `/wheel` 7.29 kB / 114 kB, `/stats` 116 kB / 222 kB).
+
+
+---
+
+## Phần 12: Hệ thống Phân quyền (Admin/User), Xác thực Email, Chống Spam API, Quên mật khẩu & Trang Quản trị
+
+### Yêu cầu đã chốt
+1. **Phân quyền 2 role**: `ADMIN` và `USER`.
+2. **Đăng nhập / Đăng ký (`USER`)**:
+   - Đăng ký bằng email, dùng email viết thường làm tên đăng nhập (`username`).
+   - Chỉ chấp nhận **Gmail, Outlook, Yahoo và các biến thể khu vực chính thức** (`gmail.com`, `googlemail.com`, `outlook.com`, `outlook.com.vn`, `outlook.vn`, `outlook.co.uk`, `yahoo.com`, `yahoo.com.vn`, `yahoo.vn`, `yahoo.co.uk`, `yahoo.co.jp`, `ymail.com`, ...).
+   - Bắt buộc xác thực email qua liên kết gửi tới email đã đăng ký (`/verify-email?token=...`, hạn 30 phút, gửi xác thực bằng `POST` chống bot quét email làm hỏng token).
+   - Chống bypass/spam API tạo nhiều tài khoản:
+     - **Cloudflare Turnstile** (miễn phí, xác minh phía server qua `siteverify`).
+     - **Rate-limit lưu trong PostgreSQL** (`auth_rate_limits`) cho IP và email (đăng ký, gửi lại mail, quên mật khẩu, đăng nhập).
+     - **Canonical email & chặn `+` alias**: chặn plus-addressing (`+`), chuẩn hóa Gmail (bỏ dấu `.` và quy `googlemail.com` → `gmail.com`) kèm unique constraint DB.
+     - **Honeypot ẩn** (`website`) + kiểm tra `Origin`.
+3. **2 trang Đăng nhập / Đăng ký** (+ trang xác thực email): `/login`, `/register`, `/verify-email`.
+4. **2 trang Quên mật khẩu / Đặt lại mật khẩu**: `/forgot-password`, `/reset-password?token=...` (token ngẫu nhiên lưu SHA-256 hash, dùng 1 lần, hạn 30 phút, tăng `tokenVersion` để vô hiệu hóa các JWT cũ).
+5. **Tài khoản Admin**: dùng chung giao diện đăng nhập `/login`, seed tên đăng nhập `ADMIN_USERNAME` (`imnothung`) và mật khẩu từ biến môi trường `ADMIN_PASSWORD` (không hardcode mật khẩu thật hay API key vào Git).
+6. **Phân quyền & Giao diện Admin (`/admin`)**:
+   - Admin **không có** trang `/timer`, `/wheel`, `/stats` cá nhân (tự động điều hướng sang `/admin`).
+   - Xem danh sách user: tên tài khoản user, tổng số phiên, phiên đã hoàn thành, phiên chưa hoàn thành, tỷ lệ hoàn thành %, và **3 mục số phút**: Tổng cả Tập trung + Thư giãn, Chỉ tập trung, Chỉ thư giãn.
+   - **Biểu đồ phần trăm** thống kê số user có tỷ lệ hoàn thành **≥ 80%**, **< 80%**, và **Chưa có phiên**.
+   - **Bảng xếp hạng Top 10 user** có tổng thời gian cao nhất (chuyển đổi được theo cả 3 mục: Tổng Tập trung + Thư giãn, Chỉ tập trung, Chỉ thư giãn).
+7. **Client User (Guest) & User đã đăng nhập**:
+   - Guest (chưa đăng nhập) vẫn sử dụng được `/timer` và `/wheel` phía trình duyệt nhưng **không lưu** `FocusSession` hay `WheelOption` vào database (lựa chọn vòng quay guest lưu tạm trong `localStorage`).
+   - Tài khoản `USER` đã đăng nhập được lưu `FocusSession` theo `userId` để xem `/stats` cá nhân và phục vụ thống kê cho Admin ở `/admin`.
+   - `WheelOption` được cô lập theo `userId` (`@@unique([userId, label])`), tự tạo 3 lựa chọn mặc định riêng cho từng user.
+8. **Gửi email miễn phí luân phiên & failover**:
+   - Hỗ trợ đồng thời **Resend HTTP API** (miễn phí) và **Gmail SMTP App Password** (miễn phí, qua `nodemailer`).
+   - Khi cấu hình cả hai, tự động **luân phiên round-robin** (`resend` ↔ `smtp`) và **failover** sang provider còn lại nếu provider được chọn gặp lỗi.
+
+### Cấu trúc Database mới
+- Enum `UserRole`: `ADMIN`, `USER`
+- Enum `AuthTokenType`: `EMAIL_VERIFY`, `PASSWORD_RESET`
+- Model `User` (`users`): `id`, `username` (unique), `email` (unique, nullable), `canonicalEmail` (unique, nullable), `passwordHash` (`scrypt`), `role`, `emailVerifiedAt`, `tokenVersion`, `createdAt`, `updatedAt`.
+- Model `AuthToken` (`auth_tokens`): `id`, `userId`, `type`, `tokenHash` (unique), `expiresAt`, `usedAt`, `createdAt`.
+- Model `AuthRateLimit` (`auth_rate_limits`): `key` (PK), `count`, `windowStart`, `expiresAt`, `updatedAt`.
+- `FocusSession`: bổ sung `userId` (nullable FK → `users`, `onDelete: Cascade`), index `[userId, startedAt]`, `[userId, status]`.
+- `WheelOption`: bỏ `@unique` toàn cục trên `label`, bổ sung `userId` (nullable FK → `users`, `onDelete: Cascade`), thêm `@@unique([userId, label])` và index `[userId]`.
+
+### Danh sách API Routes
+- `POST /api/auth/register`
+- `POST /api/auth/verify-email`
+- `POST /api/auth/resend-verification`
+- `POST /api/auth/login`
+- `POST /api/auth/logout`
+- `GET /api/auth/me`
+- `POST /api/auth/forgot-password`
+- `GET /api/auth/reset-password` & `POST /api/auth/reset-password`
+- `GET /api/admin/overview` (chỉ `ADMIN`)
+- Cập nhật cô lập theo `userId` (chỉ `USER`): `/api/sessions`, `/api/sessions/[id]`, `/api/sessions/[id]/interrupt`, `/api/stats`, `/api/wheel-options`, `/api/wheel-options/[id]`.
+
+### Bảo mật KEY & `.gitignore`
+- Cập nhật `.gitignore` chặn `.env`, `.env.*` (giữ `!.env.example`), `*.pem`, `*.key`, `*.p12`, `*.crt`.
+- Mọi key/secret chỉ lưu trong `.env` (local) hoặc Environment Variables trên Render (`sync: false` trong `render.yaml`).
+
+### Checklist các bước thủ công trước khi commit & push
+- [ ] Tạo file `.env` từ `.env.example` và điền: `DATABASE_URL`, `APP_URL`, `AUTH_JWT_SECRET` (ngẫu nhiên ≥ 32 ký tự), `ADMIN_USERNAME="imnothung"`, `ADMIN_PASSWORD` (mật khẩu admin bạn chọn).
+- [ ] Tạo tài khoản Resend miễn phí và điền `RESEND_API_KEY`, `RESEND_FROM`.
+- [ ] Tạo Gmail App Password (2FA) và điền `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM`.
+- [ ] Tạo site key & secret key Cloudflare Turnstile (miễn phí) và điền `NEXT_PUBLIC_TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY`.
+- [ ] Chạy `npx prisma migrate deploy && npx prisma db seed` trên database local.
+- [ ] Cấu hình đầy đủ các biến môi trường tương ứng trên Render Dashboard trước khi deploy production.
+- [ ] Xác nhận đã hoàn tất các bước thủ công để tiến hành `git commit` và `git push`.
+
+### Trạng thái triển khai & kiểm thử
+- [x] Bước 1: Ghi kế hoạch vào `PLAN.md`, cập nhật `.gitignore`, `.env.example`, `render.yaml`, cài `jose`, `nodemailer`, `@types/nodemailer`
+- [x] Bước 2: Cập nhật `prisma/schema.prisma`, tạo migration SQL offline (`prisma/migrations/20261227120000_add_auth_and_roles/migration.sql`), cập nhật `prisma/seed-utils.ts` & `prisma/seed.ts`
+- [x] Bước 3: Thư viện lõi (`password`, `email-policy`, `jwt`, `tokens`, `auth`, `rate-limit`, `bot-protection`, `mailer`, `admin-stats`)
+- [x] Bước 4: API routes Auth, Admin overview và cô lập API sessions/stats/wheel-options
+- [x] Bước 5: `middleware.ts`, `AuthProvider`, `useAuth`, `Navbar` theo role và chế độ Guest
+- [x] Bước 6: Giao diện `/login`, `/register`, `/verify-email`, `/forgot-password`, `/reset-password`, `/admin`
+- [x] Bước 7: Cập nhật & bổ sung full test suite, chạy `prisma validate`, `prisma generate`, `typecheck`, `test`, `build`
+
+> ✅ Kết quả kiểm thử Phần 12: `npx prisma validate` (passed), `npx prisma generate` (passed — Prisma Client v6.19.3), `npm run typecheck` (passed), `npm test` (23/23 files, 125/125 passed), `npm run build` (passed — Next.js 15.5.31, Middleware 39.6 kB, 25/25 routes compiled cleanly; có 2 cảnh báo không chặn từ module `deflate.js` không dùng tới của `jose`).
+> ✅ Cập nhật triển khai Render Blueprints: `getAppBaseUrl()` và `verifyOrigin()` tự động hỗ trợ biến `RENDER_EXTERNAL_URL` (cùng header proxy `x-forwarded-proto` / `x-forwarded-host`), đã bỏ `APP_URL` và `EMAIL_FROM` khỏi `render.yaml` để không cần nhập biến thừa trên Blueprints.

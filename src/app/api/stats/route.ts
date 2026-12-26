@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { errorResponse } from "@/lib/api-utils";
+import { requireAuth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import {
   aggregateSessionStats,
@@ -9,6 +10,11 @@ import {
 } from "@/lib/stats";
 
 export async function GET(request: Request) {
+  const auth = await requireAuth({ roles: ["USER"] });
+  if (!auth.ok) {
+    return auth.response;
+  }
+
   const { searchParams } = new URL(request.url);
   const rawPeriod = searchParams.get("period") ?? "day";
   const rawDate = searchParams.get("date");
@@ -31,6 +37,7 @@ export async function GET(request: Request) {
   const range = getPeriodRange(rawPeriod, anchorDate);
   const sessions = await prisma.focusSession.findMany({
     where: {
+      userId: auth.user.id,
       startedAt: {
         gte: range.start,
         lt: range.end,

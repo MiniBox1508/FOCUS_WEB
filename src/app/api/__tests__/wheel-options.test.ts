@@ -3,29 +3,76 @@
 import type { WheelOption } from "@prisma/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { optionsStore, resetSeq, mockPrisma } = vi.hoisted(() => {
+const { optionsStore, resetSeq, mockPrisma, mockRequireAuth } = vi.hoisted(() => {
   const store = new Map<string, WheelOption>();
   let counter = 1;
+  const requireAuth = vi.fn(async () => ({
+    ok: true as const,
+    user: {
+      id: "user-1",
+      username: "user1@gmail.com",
+      email: "user1@gmail.com",
+      role: "USER" as const,
+    },
+  }));
 
   const prisma = {
     wheelOption: {
-      findMany: vi.fn(async () => {
-        return Array.from(store.values()).sort(
+      findMany: vi.fn(async (args?: { where?: { userId?: string } }) => {
+        let rows = Array.from(store.values());
+        if (args?.where?.userId) {
+          rows = rows.filter((row) => row.userId === args.where?.userId);
+        }
+        return rows.sort(
           (a, b) => a.createdAt.getTime() - b.createdAt.getTime(),
         );
       }),
       findUnique: vi.fn(async ({ where }: { where: { id: string } }) => {
         return store.get(where.id) ?? null;
       }),
-      count: vi.fn(async () => store.size),
+      count: vi.fn(async (args?: { where?: { userId?: string } }) => {
+        if (!args?.where?.userId) {
+          return store.size;
+        }
+        return Array.from(store.values()).filter(
+          (row) => row.userId === args.where?.userId,
+        ).length;
+      }),
+      upsert: vi.fn(
+        async ({
+          where,
+          create,
+        }: {
+          where: { userId_label: { userId: string; label: string } };
+          create: Pick<WheelOption, "userId" | "label" | "color" | "isDefault">;
+        }) => {
+          const existing = Array.from(store.values()).find(
+            (r) =>
+              r.userId === where.userId_label.userId &&
+              r.label === where.userId_label.label,
+          );
+          if (existing) return existing;
+          const row: WheelOption = {
+            id: `opt-${counter++}`,
+            userId: create.userId,
+            label: create.label,
+            color: create.color,
+            isDefault: create.isDefault,
+            createdAt: new Date(Date.UTC(2026, 11, 25, 10, counter)),
+          };
+          store.set(row.id, row);
+          return row;
+        },
+      ),
       create: vi.fn(
         async ({
           data,
         }: {
-          data: Pick<WheelOption, "label" | "color" | "isDefault">;
+          data: Pick<WheelOption, "userId" | "label" | "color" | "isDefault">;
         }) => {
           const row: WheelOption = {
             id: `opt-${counter++}`,
+            userId: data.userId,
             label: data.label,
             color: data.color,
             isDefault: data.isDefault,
@@ -52,11 +99,16 @@ const { optionsStore, resetSeq, mockPrisma } = vi.hoisted(() => {
       counter = 1;
     },
     mockPrisma: prisma,
+    mockRequireAuth: requireAuth,
   };
 });
 
 vi.mock("@/lib/prisma", () => ({
   prisma: mockPrisma,
+}));
+
+vi.mock("@/lib/auth", () => ({
+  requireAuth: mockRequireAuth,
 }));
 
 import { GET as listOptions, POST as createOption } from "@/app/api/wheel-options/route";

@@ -1,7 +1,9 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AlertCircle, RefreshCw } from "lucide-react";
+import Link from "next/link";
+import { AlertCircle, Lock, LogIn, RefreshCw, UserPlus } from "lucide-react";
+import { useAuth } from "@/hooks/useAuth";
 import {
   formatDateKeyUTC,
   getPeriodRange,
@@ -29,6 +31,8 @@ const EMPTY_SUMMARY: StatsSummary = {
 };
 
 export function StatsPageClient() {
+  const { isUser, isLoading: isAuthLoading } = useAuth();
+
   const [period, setPeriod] = useState<StatsPeriod>("day");
   const [dateKey, setDateKey] = useState<string>(() =>
     formatDateKeyUTC(new Date()),
@@ -42,6 +46,11 @@ export function StatsPageClient() {
 
   const loadStats = useCallback(
     async (targetPeriod: StatsPeriod, targetDate: string) => {
+      if (!isUser) {
+        setIsLoading(false);
+        return;
+      }
+
       const currentRequestId = ++requestIdRef.current;
       setIsLoading(true);
       setError(null);
@@ -81,7 +90,7 @@ export function StatsPageClient() {
         }
       }
     },
-    [],
+    [isUser],
   );
 
   useEffect(() => {
@@ -92,8 +101,46 @@ export function StatsPageClient() {
   }, []);
 
   useEffect(() => {
+    if (!isUser) {
+      setIsLoading(false);
+      return;
+    }
     void loadStats(period, dateKey);
-  }, [loadStats, period, dateKey]);
+  }, [loadStats, period, dateKey, isUser]);
+
+  if (!isAuthLoading && !isUser) {
+    return (
+      <div className="mx-auto max-w-xl rounded-2xl border border-slate-200 bg-white p-8 text-center shadow-sm">
+        <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-2xl bg-indigo-50 text-indigo-600">
+          <Lock className="h-6 w-6" aria-hidden="true" />
+        </div>
+        <h2 className="text-xl font-bold text-slate-900">
+          Đăng nhập để xem thống kê cá nhân
+        </h2>
+        <p className="mt-2 text-sm text-slate-600">
+          Ở chế độ khách, các phiên tập trung không được lưu vào cơ sở dữ liệu.
+          Hãy đăng nhập hoặc đăng ký tài khoản bằng email để lưu lịch sử và theo
+          dõi tiến độ của riêng bạn.
+        </p>
+        <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+          <Link
+            href="/login?next=/stats"
+            className="inline-flex items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 transition-colors hover:bg-slate-50"
+          >
+            <LogIn className="h-4 w-4" aria-hidden="true" />
+            Đăng nhập
+          </Link>
+          <Link
+            href="/register"
+            className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-indigo-700"
+          >
+            <UserPlus className="h-4 w-4" aria-hidden="true" />
+            Đăng ký tài khoản
+          </Link>
+        </div>
+      </div>
+    );
+  }
 
   const handlePeriodChange = (nextPeriod: StatsPeriod) => {
     setPeriod(nextPeriod);

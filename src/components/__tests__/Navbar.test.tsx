@@ -2,10 +2,12 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { usePathname } from "next/navigation";
 import * as soundModule from "@/lib/sound";
+import { AuthProvider } from "../AuthProvider";
 import { Navbar } from "../Navbar";
 
 vi.mock("next/navigation", () => ({
   usePathname: vi.fn(),
+  useRouter: () => ({ push: vi.fn(), refresh: vi.fn() }),
 }));
 
 const mockedUsePathname = vi.mocked(usePathname);
@@ -202,5 +204,63 @@ describe("Navbar", () => {
     expect(muteToggle).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByRole("slider", { name: "Âm lượng" })).toHaveValue("35");
     expect(screen.getByText("35%")).toBeInTheDocument();
+  });
+});
+
+describe("Navbar role-based rendering", () => {
+  it("hiển thị nút Đăng nhập và Đăng ký khi là khách (guest)", () => {
+    mockedUsePathname.mockReturnValue("/timer");
+    render(
+      <AuthProvider initialUser={null}>
+        <Navbar />
+      </AuthProvider>,
+    );
+
+    expect(screen.getByRole("link", { name: "Đăng nhập" })).toHaveAttribute(
+      "href",
+      "/login",
+    );
+    expect(screen.getByRole("link", { name: "Đăng ký" })).toHaveAttribute(
+      "href",
+      "/register",
+    );
+    expect(
+      screen.queryByRole("link", { name: "Thống kê quản trị" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("chỉ hiển thị trang Thống kê quản trị cho Admin (ẩn Tập trung, Vòng quay, Thống kê)", () => {
+    mockedUsePathname.mockReturnValue("/admin");
+    render(
+      <AuthProvider
+        initialUser={{
+          id: "admin-1",
+          username: "imnothung",
+          email: null,
+          role: "ADMIN",
+        }}
+      >
+        <Navbar />
+      </AuthProvider>,
+    );
+
+    expect(screen.getByRole("link", { name: /FocusApp/i })).toHaveAttribute(
+      "href",
+      "/admin",
+    );
+    expect(
+      screen.getByRole("link", { name: "Thống kê quản trị" }),
+    ).toHaveAttribute("href", "/admin");
+    expect(
+      screen.queryByRole("link", { name: "Tập trung" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("link", { name: "Vòng quay" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("link", { name: "Thống kê" }),
+    ).not.toBeInTheDocument();
+    expect(screen.getByText("Admin")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Đăng xuất" })).toBeInTheDocument();
   });
 });

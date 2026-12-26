@@ -5,6 +5,7 @@ import {
   parseJsonBody,
   validationErrorResponse,
 } from "@/lib/api-utils";
+import { requireAuth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import {
   evaluateSessionProgress,
@@ -79,6 +80,11 @@ const listQuerySchema = z.object({
 });
 
 export async function POST(request: Request) {
+  const auth = await requireAuth({ roles: ["USER"] });
+  if (!auth.ok) {
+    return auth.response;
+  }
+
   const parsedBody = await parseJsonBody(request);
   if (!parsedBody.ok) {
     return errorResponse(parsedBody.error, 400);
@@ -109,6 +115,7 @@ export async function POST(request: Request) {
 
   const session = await prisma.focusSession.create({
     data: {
+      userId: auth.user.id,
       mode,
       status: snapshot.status,
       focusDurationSec: snapshot.focusDurationSec,
@@ -131,6 +138,11 @@ export async function POST(request: Request) {
 }
 
 export async function GET(request: Request) {
+  const auth = await requireAuth({ roles: ["USER"] });
+  if (!auth.ok) {
+    return auth.response;
+  }
+
   const { searchParams } = new URL(request.url);
   const rawQuery: Record<string, string> = {};
 
@@ -157,10 +169,13 @@ export async function GET(request: Request) {
   }
 
   const where: {
+    userId: string;
     status?: "IN_PROGRESS" | "COMPLETED" | "INCOMPLETE";
     mode?: "FOCUS_ONLY" | "RELAX_ONLY" | "BOTH";
     batchId?: string;
-  } = {};
+  } = {
+    userId: auth.user.id,
+  };
 
   if (parsed.data.status) {
     where.status = parsed.data.status;

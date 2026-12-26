@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef } from "react";
+import Link from "next/link";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -84,6 +85,38 @@ export function TimerPageClient() {
 
   return (
     <div className="space-y-6">
+      {timer.isGuestMode && (
+        <div
+          role="note"
+          className="flex flex-col gap-3 rounded-2xl border border-indigo-200 bg-indigo-50/80 px-4 py-3 text-sm text-indigo-900 sm:flex-row sm:items-center sm:justify-between"
+        >
+          <div className="flex items-start gap-2.5">
+            <Info
+              className="mt-0.5 h-4 w-4 shrink-0 text-indigo-600"
+              aria-hidden="true"
+            />
+            <p>
+              Bạn đang dùng ở <strong>chế độ khách</strong>. Các phiên tập trung{" "}
+              <strong>sẽ không được lưu</strong> vào cơ sở dữ liệu.
+            </p>
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            <Link
+              href="/login"
+              className="rounded-lg border border-indigo-200 bg-white px-3 py-1.5 text-xs font-semibold text-indigo-700 transition-colors hover:bg-indigo-100"
+            >
+              Đăng nhập
+            </Link>
+            <Link
+              href="/register"
+              className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-indigo-700"
+            >
+              Đăng ký
+            </Link>
+          </div>
+        </div>
+      )}
+
       {timer.notice && noticeStyles && NoticeIcon && (
         <div
           role={timer.notice.type === "error" ? "alert" : "status"}

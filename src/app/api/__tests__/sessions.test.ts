@@ -3,9 +3,19 @@
 import type { FocusSession } from "@prisma/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { sessionsStore, getNextSeq, resetSeq, mockPrisma } = vi.hoisted(() => {
-  const store = new Map<string, FocusSession>();
-  let counter = 1;
+const { sessionsStore, getNextSeq, resetSeq, mockPrisma, mockRequireAuth } =
+  vi.hoisted(() => {
+    const store = new Map<string, FocusSession>();
+    let counter = 1;
+    const requireAuth = vi.fn(async () => ({
+      ok: true as const,
+      user: {
+        id: "user-1",
+        username: "user1@gmail.com",
+        email: "user1@gmail.com",
+        role: "USER" as const,
+      },
+    }));
 
   const prisma = {
     focusSession: {
@@ -29,6 +39,7 @@ const { sessionsStore, getNextSeq, resetSeq, mockPrisma } = vi.hoisted(() => {
       findMany: vi.fn(
         async (args?: {
           where?: {
+            userId?: string;
             status?: FocusSession["status"];
             mode?: FocusSession["mode"];
             batchId?: string;
@@ -40,6 +51,9 @@ const { sessionsStore, getNextSeq, resetSeq, mockPrisma } = vi.hoisted(() => {
           take?: number;
         }) => {
           let rows = Array.from(store.values());
+          if (args?.where?.userId) {
+            rows = rows.filter((row) => row.userId === args.where?.userId);
+          }
           if (args?.where?.status) {
             rows = rows.filter((row) => row.status === args.where?.status);
           }
@@ -94,11 +108,16 @@ const { sessionsStore, getNextSeq, resetSeq, mockPrisma } = vi.hoisted(() => {
       counter = 1;
     },
     mockPrisma: prisma,
+    mockRequireAuth: requireAuth,
   };
 });
 
 vi.mock("@/lib/prisma", () => ({
   prisma: mockPrisma,
+}));
+
+vi.mock("@/lib/auth", () => ({
+  requireAuth: mockRequireAuth,
 }));
 
 import { GET as listSessions, POST as createSession } from "@/app/api/sessions/route";
@@ -111,6 +130,15 @@ describe("sessions API routes", () => {
     resetSeq();
     void getNextSeq;
     vi.clearAllMocks();
+    mockRequireAuth.mockResolvedValue({
+      ok: true,
+      user: {
+        id: "user-1",
+        username: "user1@gmail.com",
+        email: "user1@gmail.com",
+        role: "USER",
+      },
+    });
   });
 
   it("creates and lists sessions across modes with validation", async () => {

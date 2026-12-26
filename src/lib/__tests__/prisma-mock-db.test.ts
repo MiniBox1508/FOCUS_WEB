@@ -14,22 +14,22 @@ import { describe, expect, it } from "vitest";
 import { prisma } from "@/lib/prisma";
 import {
   seedDefaultWheelOptions,
-  type WheelOptionUpsertClient,
+  type WheelOptionSeedClient,
 } from "../../../prisma/seed-utils";
 
-interface MockDbClient extends WheelOptionUpsertClient {
-  wheelOption: WheelOptionUpsertClient["wheelOption"] & {
+interface MockDbClient extends WheelOptionSeedClient {
+  wheelOption: WheelOptionSeedClient["wheelOption"] & {
     create: (args: {
       data: Pick<WheelOption, "label" | "color"> &
-        Partial<Pick<WheelOption, "isDefault">>;
+        Partial<Pick<WheelOption, "isDefault" | "userId">>;
     }) => Promise<WheelOption>;
     findMany: () => Promise<WheelOption[]>;
     delete: (args: { where: { id: string } }) => Promise<WheelOption>;
   };
   focusSession: {
     create: (args: {
-      data: Omit<FocusSession, "id" | "createdAt" | "updatedAt"> &
-        Partial<Pick<FocusSession, "id" | "createdAt" | "updatedAt">>;
+      data: Omit<FocusSession, "id" | "userId" | "createdAt" | "updatedAt"> &
+        Partial<Pick<FocusSession, "id" | "userId" | "createdAt" | "updatedAt">>;
     }) => Promise<FocusSession>;
     findMany: (args?: {
       where?: { status?: SessionStatus; mode?: SessionMode };
@@ -46,35 +46,25 @@ function createInMemoryMockDb(): MockDbClient {
 
   return {
     wheelOption: {
-      async upsert({ where, create }) {
-        const existing = wheelOptionsByLabel.get(where.label);
-        if (existing) {
-          return existing;
-        }
-        const row: WheelOption = {
-          id: `mock-opt-${optionSeq++}`,
-          label: create.label,
-          color: create.color,
-          isDefault: create.isDefault,
-          createdAt: new Date("2026-12-25T14:00:00.000Z"),
-        };
-        wheelOptionsById.set(row.id, row);
-        wheelOptionsByLabel.set(row.label, row);
-        return row;
+      async findFirst({ where }) {
+        const key = `${where.userId ?? "null"}::${where.label}`;
+        return wheelOptionsByLabel.get(key) ?? null;
       },
       async create({ data }) {
-        if (wheelOptionsByLabel.has(data.label)) {
+        const key = `${data.userId ?? "null"}::${data.label}`;
+        if (wheelOptionsByLabel.has(key)) {
           throw new Error(`Duplicate label: ${data.label}`);
         }
         const row: WheelOption = {
           id: `mock-opt-${optionSeq++}`,
+          userId: data.userId ?? null,
           label: data.label,
           color: data.color,
           isDefault: data.isDefault ?? false,
           createdAt: new Date("2026-12-25T14:05:00.000Z"),
         };
         wheelOptionsById.set(row.id, row);
-        wheelOptionsByLabel.set(row.label, row);
+        wheelOptionsByLabel.set(key, row);
         return row;
       },
       async findMany() {
@@ -86,7 +76,9 @@ function createInMemoryMockDb(): MockDbClient {
           throw new Error(`WheelOption not found: ${where.id}`);
         }
         wheelOptionsById.delete(existing.id);
-        wheelOptionsByLabel.delete(existing.label);
+        wheelOptionsByLabel.delete(
+          `${existing.userId ?? "null"}::${existing.label}`,
+        );
         return existing;
       },
     },
@@ -95,6 +87,7 @@ function createInMemoryMockDb(): MockDbClient {
         const now = new Date("2026-12-25T14:10:00.000Z");
         const row: FocusSession = {
           id: data.id ?? `mock-session-${sessionSeq++}`,
+          userId: data.userId ?? null,
           mode: data.mode,
           status: data.status,
           focusDurationSec: data.focusDurationSec,
@@ -169,6 +162,8 @@ describe("Prisma singleton, schema contract, mock DB CRUD, and migration SQL", (
     expect(focusSessionModel?.dbName).toBe("focus_sessions");
     expect(focusSessionModel?.fields.map((field) => field.name)).toEqual([
       "id",
+      "userId",
+      "user",
       "mode",
       "status",
       "focusDurationSec",
@@ -195,16 +190,33 @@ describe("Prisma singleton, schema contract, mock DB CRUD, and migration SQL", (
     expect(wheelOptionModel?.dbName).toBe("wheel_options");
     expect(wheelOptionModel?.fields.map((field) => field.name)).toEqual([
       "id",
+      "userId",
+      "user",
       "label",
       "color",
       "isDefault",
       "createdAt",
     ]);
 
-    const labelField = wheelOptionModel?.fields.find(
-      (field) => field.name === "label",
+    expect(wheelOptionModel?.uniqueFields).toEqual([["userId", "label"]]);
+
+    const userModel = Prisma.dmmf.datamodel.models.find(
+      (model) => model.name === "User",
     );
-    expect(labelField?.isUnique).toBe(true);
+    expect(userModel).toBeDefined();
+    expect(userModel?.dbName).toBe("users");
+
+    const authTokenModel = Prisma.dmmf.datamodel.models.find(
+      (model) => model.name === "AuthToken",
+    );
+    expect(authTokenModel).toBeDefined();
+    expect(authTokenModel?.dbName).toBe("auth_tokens");
+
+    const rateLimitModel = Prisma.dmmf.datamodel.models.find(
+      (model) => model.name === "AuthRateLimit",
+    );
+    expect(rateLimitModel).toBeDefined();
+    expect(rateLimitModel?.dbName).toBe("auth_rate_limits");
   });
 
   it("supports idempotent seeding plus create/delete CRUD for mock wheel options", async () => {

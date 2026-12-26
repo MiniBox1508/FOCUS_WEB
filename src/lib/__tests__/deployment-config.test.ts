@@ -33,9 +33,17 @@ describe("Deployment, documentation, and gitignore configuration", () => {
     expect(content).toContain("key: DATABASE_URL");
     expect(content).toContain("fromDatabase:");
     expect(content).toContain("property: connectionString");
+
+    // Auth, email, and anti-bot environment keys declared without hardcoded secrets
+    expect(content).toContain("key: AUTH_JWT_SECRET");
+    expect(content).toContain("key: ADMIN_USERNAME");
+    expect(content).toContain("key: ADMIN_PASSWORD");
+    expect(content).toContain("key: RESEND_API_KEY");
+    expect(content).toContain("key: SMTP_PASS");
+    expect(content).toContain("key: TURNSTILE_SECRET_KEY");
   });
 
-  it("ignores build artifacts, local env files, and caches in .gitignore", () => {
+  it("ignores build artifacts, local env/key files, and caches in .gitignore", () => {
     const content = readRootFile(".gitignore");
     const lines = content.split(/\r?\n/).map((line) => line.trim());
 
@@ -43,6 +51,12 @@ describe("Deployment, documentation, and gitignore configuration", () => {
     expect(lines).toContain(".next/");
     expect(lines).toContain("coverage/");
     expect(lines).toContain(".env");
+    expect(lines).toContain(".env.*");
+    expect(lines).toContain("!.env.example");
+    expect(lines).toContain("*.pem");
+    expect(lines).toContain("*.key");
+    expect(lines).toContain("*.p12");
+    expect(lines).toContain("*.crt");
     expect(lines).toContain("*.tsbuildinfo");
   });
 
@@ -55,5 +69,11 @@ describe("Deployment, documentation, and gitignore configuration", () => {
     expect(readme).toContain("npm test");
     expect(readme).toContain("Render");
     expect(envExample).toContain("DATABASE_URL=");
+    expect(envExample).toContain("AUTH_JWT_SECRET=");
+    expect(envExample).toContain("ADMIN_USERNAME=");
+    expect(envExample).toContain('ADMIN_PASSWORD=""');
+    expect(envExample).toContain('RESEND_API_KEY=""');
+    expect(envExample).toContain('SMTP_PASS=""');
+    expect(envExample).toContain('TURNSTILE_SECRET_KEY=""');
   });
 });

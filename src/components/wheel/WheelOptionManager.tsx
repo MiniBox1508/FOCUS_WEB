@@ -2,7 +2,7 @@
 
 import { useState, type FormEvent } from "react";
 import { Plus, RefreshCw, Trash2 } from "lucide-react";
-import { WHEEL_OPTION_COLOR_PALETTE } from "@/lib/wheel";
+import { pickNextWheelColor, WHEEL_OPTION_COLOR_PALETTE } from "@/lib/wheel";
 
 export interface WheelOptionItem {
   id: string;
@@ -17,6 +17,7 @@ interface WheelOptionManagerProps {
   isLoading: boolean;
   loadError: string | null;
   isSpinning: boolean;
+  isGuestMode?: boolean;
   onRetryLoad: () => void;
   onOptionCreated: (option: WheelOptionItem) => void;
   onOptionDeleted: (deletedId: string) => void;
@@ -27,6 +28,7 @@ export function WheelOptionManager({
   isLoading,
   loadError,
   isSpinning,
+  isGuestMode = false,
   onRetryLoad,
   onOptionCreated,
   onOptionDeleted,
@@ -49,6 +51,29 @@ export function WheelOptionManager({
     }
 
     setActionError(null);
+
+    if (isGuestMode) {
+      const normalized = trimmed.toLowerCase();
+      if (options.some((item) => item.label.trim().toLowerCase() === normalized)) {
+        setActionError("Lựa chọn này đã tồn tại");
+        return;
+      }
+
+      const color =
+        selectedColor ?? pickNextWheelColor(options.map((item) => item.color));
+      const newOption: WheelOptionItem = {
+        id: `guest-opt-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        label: trimmed,
+        color,
+        isDefault: false,
+        createdAt: new Date().toISOString(),
+      };
+      onOptionCreated(newOption);
+      setLabelInput("");
+      setSelectedColor(null);
+      return;
+    }
+
     setIsSubmitting(true);
 
     try {
@@ -90,6 +115,12 @@ export function WheelOptionManager({
     }
 
     setActionError(null);
+
+    if (isGuestMode) {
+      onOptionDeleted(option.id);
+      return;
+    }
+
     setDeletingId(option.id);
 
     try {
@@ -130,8 +161,9 @@ export function WheelOptionManager({
           Quản lý lựa chọn Vòng quay 2
         </h2>
         <p className="text-sm text-slate-600">
-          Thêm hoặc xoá phần thưởng cho vòng quay thứ 2. Thay đổi được lưu tự
-          động vào cơ sở dữ liệu.
+          {isGuestMode
+            ? "Thêm hoặc xoá phần thưởng cho vòng quay thứ 2. Ở chế độ khách, thay đổi chỉ lưu tạm trên trình duyệt này (không lưu vào cơ sở dữ liệu)."
+            : "Thêm hoặc xoá phần thưởng cho vòng quay thứ 2. Thay đổi được lưu tự động vào tài khoản của bạn."}
         </p>
       </div>
 

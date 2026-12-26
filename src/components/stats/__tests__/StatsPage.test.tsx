@@ -31,7 +31,23 @@ vi.mock("recharts", async (importOriginal) => {
   };
 });
 
-import StatsPage from "@/app/stats/page";
+import { AuthProvider } from "@/components/AuthProvider";
+import { StatsPageClient } from "@/components/stats/StatsPageClient";
+
+const TEST_USER = {
+  id: "user-1",
+  username: "user1@gmail.com",
+  email: "user1@gmail.com",
+  role: "USER" as const,
+};
+
+function StatsPage() {
+  return (
+    <AuthProvider initialUser={TEST_USER}>
+      <StatsPageClient />
+    </AuthProvider>
+  );
+}
 
 function createJsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -364,5 +380,23 @@ describe("StatsPage", () => {
       );
     });
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("StatsPage guest mode", () => {
+  it("prompts guest to sign in and does not call /api/stats", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(
+      <AuthProvider initialUser={null}>
+        <StatsPageClient />
+      </AuthProvider>,
+    );
+
+    expect(
+      screen.getByText("Đăng nhập để xem thống kê cá nhân"),
+    ).toBeInTheDocument();
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });

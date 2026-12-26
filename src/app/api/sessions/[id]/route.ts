@@ -5,6 +5,7 @@ import {
   parseJsonBody,
   validationErrorResponse,
 } from "@/lib/api-utils";
+import { requireAuth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { evaluateSessionProgress } from "@/lib/timer";
 
@@ -20,13 +21,18 @@ interface RouteContext {
 }
 
 export async function GET(_request: Request, context: RouteContext) {
+  const auth = await requireAuth({ roles: ["USER"] });
+  if (!auth.ok) {
+    return auth.response;
+  }
+
   const { id } = await context.params;
   if (!id || id.trim() === "") {
     return errorResponse("ID phiên không hợp lệ", 400);
   }
 
   const session = await prisma.focusSession.findUnique({ where: { id } });
-  if (!session) {
+  if (!session || session.userId !== auth.user.id) {
     return errorResponse("Không tìm thấy phiên tập trung", 404);
   }
 
@@ -34,6 +40,11 @@ export async function GET(_request: Request, context: RouteContext) {
 }
 
 export async function PATCH(request: Request, context: RouteContext) {
+  const auth = await requireAuth({ roles: ["USER"] });
+  if (!auth.ok) {
+    return auth.response;
+  }
+
   const { id } = await context.params;
   if (!id || id.trim() === "") {
     return errorResponse("ID phiên không hợp lệ", 400);
@@ -50,7 +61,7 @@ export async function PATCH(request: Request, context: RouteContext) {
   }
 
   const existing = await prisma.focusSession.findUnique({ where: { id } });
-  if (!existing) {
+  if (!existing || existing.userId !== auth.user.id) {
     return errorResponse("Không tìm thấy phiên tập trung", 404);
   }
 

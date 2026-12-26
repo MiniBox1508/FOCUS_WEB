@@ -3,10 +3,20 @@
 import type { FocusSession } from "@prisma/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { mockPrisma } = vi.hoisted(() => {
+const { mockPrisma, mockRequireAuth } = vi.hoisted(() => {
+  const requireAuth = vi.fn(async () => ({
+    ok: true as const,
+    user: {
+      id: "user-1",
+      username: "user1@gmail.com",
+      email: "user1@gmail.com",
+      role: "USER" as const,
+    },
+  }));
   const sessionsData: FocusSession[] = [
     {
       id: "s1",
+      userId: "user-1",
       mode: "FOCUS_ONLY",
       status: "COMPLETED",
       focusDurationSec: 1500,
@@ -27,6 +37,7 @@ const { mockPrisma } = vi.hoisted(() => {
     },
     {
       id: "s2",
+      userId: "user-1",
       mode: "BOTH",
       status: "INCOMPLETE",
       focusDurationSec: 1800,
@@ -47,6 +58,7 @@ const { mockPrisma } = vi.hoisted(() => {
     },
     {
       id: "s3",
+      userId: "user-1",
       mode: "RELAX_ONLY",
       status: "COMPLETED",
       focusDurationSec: 0,
@@ -73,10 +85,11 @@ const { mockPrisma } = vi.hoisted(() => {
         async ({
           where,
         }: {
-          where: { startedAt: { gte: Date; lt: Date } };
+          where: { userId?: string; startedAt: { gte: Date; lt: Date } };
         }) => {
           return sessionsData.filter(
             (row) =>
+              (!where.userId || row.userId === where.userId) &&
               row.startedAt.getTime() >= where.startedAt.gte.getTime() &&
               row.startedAt.getTime() < where.startedAt.lt.getTime(),
           );
@@ -85,11 +98,15 @@ const { mockPrisma } = vi.hoisted(() => {
     },
   };
 
-  return { mockPrisma: prisma };
+  return { mockPrisma: prisma, mockRequireAuth: requireAuth };
 });
 
 vi.mock("@/lib/prisma", () => ({
   prisma: mockPrisma,
+}));
+
+vi.mock("@/lib/auth", () => ({
+  requireAuth: mockRequireAuth,
 }));
 
 import { GET as getStats } from "@/app/api/stats/route";
@@ -123,6 +140,7 @@ describe("stats API route", () => {
     expect(mockPrisma.focusSession.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: {
+          userId: "user-1",
           startedAt: {
             gte: new Date("2026-12-25T00:00:00.000Z"),
             lt: new Date("2026-12-26T00:00:00.000Z"),

@@ -1,6 +1,13 @@
+import { redirect } from "next/navigation";
 import { TimerPageClient } from "@/components/timer/TimerPageClient";
+import { getCurrentUser } from "@/lib/auth";
 
-export default function TimerPage() {
+export default async function TimerPage() {
+  const user = await getCurrentUser();
+  if (user?.role === "ADMIN") {
+    redirect("/admin");
+  }
+
   return (
     <section className="space-y-6">
       <div className="space-y-1">

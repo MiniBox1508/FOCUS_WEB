@@ -5,8 +5,10 @@ import {
   parseJsonBody,
   validationErrorResponse,
 } from "@/lib/api-utils";
+import { requireAuth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { pickNextWheelColor } from "@/lib/wheel";
+import { seedDefaultWheelOptionsForUser } from "../../../../prisma/seed-utils";
 
 const createWheelOptionSchema = z.object({
   label: z
@@ -30,14 +32,33 @@ function isPrismaUniqueConstraintError(error: unknown): boolean {
 }
 
 export async function GET() {
-  const options = await prisma.wheelOption.findMany({
+  const auth = await requireAuth({ roles: ["USER"] });
+  if (!auth.ok) {
+    return auth.response;
+  }
+
+  let options = await prisma.wheelOption.findMany({
+    where: { userId: auth.user.id },
     orderBy: { createdAt: "asc" },
   });
+
+  if (options.length === 0) {
+    await seedDefaultWheelOptionsForUser(prisma, auth.user.id);
+    options = await prisma.wheelOption.findMany({
+      where: { userId: auth.user.id },
+      orderBy: { createdAt: "asc" },
+    });
+  }
 
   return NextResponse.json({ options });
 }
 
 export async function POST(request: Request) {
+  const auth = await requireAuth({ roles: ["USER"] });
+  if (!auth.ok) {
+    return auth.response;
+  }
+
   const parsedBody = await parseJsonBody(request);
   if (!parsedBody.ok) {
     return errorResponse(parsedBody.error, 400);
@@ -49,6 +70,7 @@ export async function POST(request: Request) {
   }
 
   const existing = await prisma.wheelOption.findMany({
+    where: { userId: auth.user.id },
     orderBy: { createdAt: "asc" },
   });
 
@@ -66,6 +88,7 @@ export async function POST(request: Request) {
   try {
     const option = await prisma.wheelOption.create({
       data: {
+        userId: auth.user.id,
         label: parsed.data.label,
         color,
         isDefault: false,

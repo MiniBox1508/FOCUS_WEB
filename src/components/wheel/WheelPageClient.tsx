@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import { AlertTriangle, CheckCircle2, Info, X } from "lucide-react";
 import {
   PRIMARY_WHEEL_SEGMENTS,
@@ -9,12 +10,77 @@ import {
   type WheelSegment,
 } from "@/lib/wheel";
 import type { SoundPlaybackHandle } from "@/lib/sound";
+import { useAuth } from "@/hooks/useAuth";
 import { useSound } from "@/hooks/useSound";
 import { DEFAULT_SPIN_DURATION_MS, SpinWheel } from "./SpinWheel";
 import {
   WheelOptionManager,
   type WheelOptionItem,
 } from "./WheelOptionManager";
+
+export const GUEST_WHEEL_OPTIONS_STORAGE_KEY = "focus_app_guest_wheel_options_v1";
+
+const DEFAULT_GUEST_OPTIONS: WheelOptionItem[] = [
+  {
+    id: "guest-default-1",
+    label: "Uống cà phê",
+    color: "#f59e0b",
+    isDefault: true,
+    createdAt: "2026-12-25T00:00:00.000Z",
+  },
+  {
+    id: "guest-default-2",
+    label: "Gọi điện về nhà",
+    color: "#10b981",
+    isDefault: true,
+    createdAt: "2026-12-25T00:00:01.000Z",
+  },
+  {
+    id: "guest-default-3",
+    label: "Nhắn tin với bạn bè",
+    color: "#6366f1",
+    isDefault: true,
+    createdAt: "2026-12-25T00:00:02.000Z",
+  },
+];
+
+function readGuestOptions(): WheelOptionItem[] {
+  try {
+    const raw = window.localStorage.getItem(GUEST_WHEEL_OPTIONS_STORAGE_KEY);
+    if (!raw) {
+      return DEFAULT_GUEST_OPTIONS;
+    }
+    const parsed: unknown = JSON.parse(raw);
+    if (
+      Array.isArray(parsed) &&
+      parsed.length >= 1 &&
+      parsed.every(
+        (item) =>
+          item &&
+          typeof item === "object" &&
+          typeof (item as WheelOptionItem).id === "string" &&
+          typeof (item as WheelOptionItem).label === "string" &&
+          typeof (item as WheelOptionItem).color === "string",
+      )
+    ) {
+      return parsed as WheelOptionItem[];
+    }
+  } catch {
+    // Ignore storage read error
+  }
+  return DEFAULT_GUEST_OPTIONS;
+}
+
+function saveGuestOptions(options: readonly WheelOptionItem[]): void {
+  try {
+    window.localStorage.setItem(
+      GUEST_WHEEL_OPTIONS_STORAGE_KEY,
+      JSON.stringify(options),
+    );
+  } catch {
+    // Ignore storage write error
+  }
+}
 
 interface WheelNotice {
   type: "success" | "warning" | "info";
@@ -46,6 +112,9 @@ function getNoticeStyles(type: WheelNotice["type"]) {
 }
 
 export function WheelPageClient() {
+  const { isUser } = useAuth();
+  const isGuestMode = !isUser;
+
   const [options, setOptions] = useState<WheelOptionItem[]>([]);
   const [isLoadingOptions, setIsLoadingOptions] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -90,8 +159,16 @@ export function WheelPageClient() {
   }, []);
 
   const loadOptions = useCallback(async () => {
-    setIsLoadingOptions(true);
     setLoadError(null);
+
+    if (!isUser) {
+      const localOptions = readGuestOptions();
+      setOptions(localOptions);
+      setIsLoadingOptions(false);
+      return;
+    }
+
+    setIsLoadingOptions(true);
 
     try {
       const response = await fetch("/api/wheel-options", {
@@ -119,7 +196,7 @@ export function WheelPageClient() {
         setIsLoadingOptions(false);
       }
     }
-  }, []);
+  }, [isUser]);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -234,11 +311,23 @@ export function WheelPageClient() {
   };
 
   const handleOptionCreated = (option: WheelOptionItem) => {
-    setOptions((prev) => [...prev, option]);
+    setOptions((prev) => {
+      const next = [...prev, option];
+      if (isGuestMode) {
+        saveGuestOptions(next);
+      }
+      return next;
+    });
   };
 
   const handleOptionDeleted = (deletedId: string) => {
-    setOptions((prev) => prev.filter((item) => item.id !== deletedId));
+    setOptions((prev) => {
+      const next = prev.filter((item) => item.id !== deletedId);
+      if (isGuestMode) {
+        saveGuestOptions(next);
+      }
+      return next;
+    });
     setSecondaryResult((prev) => (prev?.id === deletedId ? null : prev));
   };
 
@@ -247,6 +336,39 @@ export function WheelPageClient() {
 
   return (
     <div className="space-y-6">
+      {isGuestMode && (
+        <div
+          role="note"
+          className="flex flex-col gap-3 rounded-2xl border border-indigo-200 bg-indigo-50/80 px-4 py-3 text-sm text-indigo-900 sm:flex-row sm:items-center sm:justify-between"
+        >
+          <div className="flex items-start gap-2.5">
+            <Info
+              className="mt-0.5 h-4 w-4 shrink-0 text-indigo-600"
+              aria-hidden="true"
+            />
+            <p>
+              Bạn đang dùng vòng quay ở <strong>chế độ khách</strong>. Danh sách
+              phần thưởng chỉ lưu tạm trên trình duyệt và{" "}
+              <strong>không lưu vào cơ sở dữ liệu</strong>.
+            </p>
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            <Link
+              href="/login"
+              className="rounded-lg border border-indigo-200 bg-white px-3 py-1.5 text-xs font-semibold text-indigo-700 transition-colors hover:bg-indigo-100"
+            >
+              Đăng nhập
+            </Link>
+            <Link
+              href="/register"
+              className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-indigo-700"
+            >
+              Đăng ký
+            </Link>
+          </div>
+        </div>
+      )}
+
       {notice && noticeStyles && NoticeIcon && (
         <div
           role="status"
@@ -332,6 +454,7 @@ export function WheelPageClient() {
         isLoading={isLoadingOptions}
         loadError={loadError}
         isSpinning={isSecondarySpinning}
+        isGuestMode={isGuestMode}
         onRetryLoad={() => void loadOptions()}
         onOptionCreated={handleOptionCreated}
         onOptionDeleted={handleOptionDeleted}

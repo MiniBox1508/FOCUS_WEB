@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useAuth } from "@/hooks/useAuth";
 import { useSound } from "@/hooks/useSound";
 import {
   DEFAULT_STEP_MINUTES,
@@ -348,6 +349,7 @@ export interface UseTimerSessionReturn {
   // Runtime & active queue
   runStatus: TimerRunStatus;
   isActiveSession: boolean;
+  isGuestMode: boolean;
   timerState: TimerState;
   sessionId: string | null;
   notice: TimerNotice | null;
@@ -418,6 +420,14 @@ export function useTimerSession(): UseTimerSessionReturn {
   );
   const isStepValid = parsedStepMinutes !== null;
   const stepMinutes = parsedStepMinutes ?? DEFAULT_STEP_MINUTES;
+
+  const { isUser } = useAuth();
+  const isGuestMode = !isUser;
+  const canPersistSessionsRef = useRef<boolean>(isUser);
+
+  useEffect(() => {
+    canPersistSessionsRef.current = isUser;
+  }, [isUser]);
 
   const sound = useSound();
   const soundRef = useRef(sound);
@@ -585,6 +595,9 @@ export function useTimerSession(): UseTimerSessionReturn {
         endedAt?: string;
       },
     ) => {
+      if (!canPersistSessionsRef.current) {
+        return;
+      }
       try {
         if (payload.status === "IN_PROGRESS") {
           lastSyncedRef.current = {
@@ -651,6 +664,10 @@ export function useTimerSession(): UseTimerSessionReturn {
       setRunStatus("RUNNING");
 
       soundRef.current.playSessionStart(target.mode);
+
+      if (!canPersistSessionsRef.current) {
+        return;
+      }
 
       const startedAt = new Date().toISOString();
       const postBody: Record<string, unknown> = {
@@ -762,7 +779,7 @@ export function useTimerSession(): UseTimerSessionReturn {
 
       if (activeId) {
         void patchSession(activeId, patchPayload);
-      } else {
+      } else if (canPersistSessionsRef.current) {
         finalizedRunTokensRef.current.set(completedRunToken, patchPayload);
       }
 
@@ -1264,7 +1281,7 @@ export function useTimerSession(): UseTimerSessionReturn {
       message: `${buildProgressSummary(parsed)}. Bạn đã sẵn sàng cho phiên mới.`,
     });
 
-    if (parsed.sessionId) {
+    if (parsed.sessionId && canPersistSessionsRef.current) {
       void fetch(`/api/sessions/${parsed.sessionId}/interrupt`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -1414,7 +1431,7 @@ export function useTimerSession(): UseTimerSessionReturn {
       const activeId = sessionIdRef.current;
       let beaconSent = false;
 
-      if (activeId) {
+      if (activeId && canPersistSessionsRef.current) {
         const url = `/api/sessions/${activeId}/interrupt`;
         const serialized = JSON.stringify(payload);
         if (
@@ -1677,7 +1694,7 @@ export function useTimerSession(): UseTimerSessionReturn {
 
     if (activeId) {
       void patchSession(activeId, patchPayload);
-    } else {
+    } else if (canPersistSessionsRef.current) {
       finalizedRunTokensRef.current.set(endingRunToken, patchPayload);
     }
 
@@ -1755,6 +1772,7 @@ export function useTimerSession(): UseTimerSessionReturn {
     settingsError,
     runStatus,
     isActiveSession,
+    isGuestMode,
     timerState,
     sessionId,
     notice,

@@ -6,15 +6,32 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import WheelPage from "@/app/wheel/page";
+import { AuthProvider } from "@/components/AuthProvider";
+import { WheelPageClient } from "@/components/wheel/WheelPageClient";
 import { Navbar } from "@/components/Navbar";
 import { SoundProvider } from "@/components/SoundProvider";
 import * as soundModule from "@/lib/sound";
 import { DEFAULT_SPIN_DURATION_MS } from "@/components/wheel/SpinWheel";
 import type { WheelOptionItem } from "@/components/wheel/WheelOptionManager";
 
+const TEST_USER = {
+  id: "user-1",
+  username: "user1@gmail.com",
+  email: "user1@gmail.com",
+  role: "USER" as const,
+};
+
+function WheelPage() {
+  return (
+    <AuthProvider initialUser={TEST_USER}>
+      <WheelPageClient />
+    </AuthProvider>
+  );
+}
+
 vi.mock("next/navigation", () => ({
   usePathname: () => "/wheel",
+  useRouter: () => ({ push: vi.fn(), refresh: vi.fn() }),
 }));
 
 function createJsonResponse(body: unknown, status = 200): Response {
@@ -580,5 +597,32 @@ describe("WheelPage", () => {
     });
     expect(winSpy).not.toHaveBeenCalled();
     expect(loseSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe("WheelPage guest mode", () => {
+  it("uses localStorage and never calls /api/wheel-options when unauthenticated", async () => {
+    window.localStorage.clear();
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(
+      <AuthProvider initialUser={null}>
+        <WheelPageClient />
+      </AuthProvider>,
+    );
+
+    expect(screen.getAllByText(/chế độ khách/i).length).toBeGreaterThanOrEqual(
+      1,
+    );
+    expect(screen.getByText("Uống cà phê")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText(/Tên lựa chọn/i), {
+      target: { value: "Xem phim ngắn" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Thêm lựa chọn/i }));
+
+    expect(await screen.findByText("Xem phim ngắn")).toBeInTheDocument();
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });

@@ -1,6 +1,13 @@
+import { redirect } from "next/navigation";
 import { StatsPageClient } from "@/components/stats/StatsPageClient";
+import { getCurrentUser } from "@/lib/auth";
 
-export default function StatsPage() {
+export default async function StatsPage() {
+  const user = await getCurrentUser();
+  if (user?.role === "ADMIN") {
+    redirect("/admin");
+  }
+
   return (
     <section className="space-y-6">
       <div className="space-y-1">
