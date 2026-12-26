@@ -26,7 +26,11 @@ function getSafeNextPath(rawNext: string | null, role: ClientUser["role"]): stri
   return "/timer";
 }
 
-export function LoginForm() {
+export interface LoginFormProps {
+  turnstileSiteKey?: string;
+}
+
+export function LoginForm({ turnstileSiteKey }: LoginFormProps) {
   const router = useRouter();
   const searchParams = useSearchParams();
   const { setUser } = useAuth();
@@ -275,6 +279,7 @@ export function LoginForm() {
             </p>
           </div>
           <TurnstileWidget
+            siteKey={turnstileSiteKey}
             onTokenChange={setTurnstileToken}
             resetKey={turnstileResetKey}
           />

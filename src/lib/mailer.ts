@@ -1,4 +1,5 @@
 import nodemailer from "nodemailer";
+import { readCleanEnv } from "./env";
 import { prisma } from "./prisma";
 
 export type MailProviderName = "resend" | "smtp" | "console";
@@ -21,14 +22,14 @@ let inMemoryRoundRobinIndex = 0;
 function getConfiguredProviders(): Array<"resend" | "smtp"> {
   const providers: Array<"resend" | "smtp"> = [];
 
-  if (process.env.RESEND_API_KEY?.trim()) {
+  if (readCleanEnv("RESEND_API_KEY")) {
     providers.push("resend");
   }
 
   if (
-    process.env.SMTP_HOST?.trim() &&
-    process.env.SMTP_USER?.trim() &&
-    process.env.SMTP_PASS?.trim()
+    readCleanEnv("SMTP_HOST") &&
+    readCleanEnv("SMTP_USER") &&
+    readCleanEnv("SMTP_PASS")
   ) {
     providers.push("smtp");
   }
@@ -74,14 +75,14 @@ async function getNextRoundRobinIndex(): Promise<number> {
 }
 
 async function sendViaResend(message: EmailMessage): Promise<void> {
-  const apiKey = process.env.RESEND_API_KEY?.trim();
+  const apiKey = readCleanEnv("RESEND_API_KEY");
   if (!apiKey) {
     throw new Error("RESEND_API_KEY is not configured");
   }
 
   const from =
-    process.env.RESEND_FROM?.trim() ||
-    process.env.EMAIL_FROM?.trim() ||
+    readCleanEnv("RESEND_FROM") ||
+    readCleanEnv("EMAIL_FROM") ||
     "FocusApp <onboarding@resend.dev>";
 
   const response = await fetch("https://api.resend.com/emails", {
@@ -106,11 +107,11 @@ async function sendViaResend(message: EmailMessage): Promise<void> {
 }
 
 async function sendViaSmtp(message: EmailMessage): Promise<void> {
-  const host = process.env.SMTP_HOST?.trim();
-  const user = process.env.SMTP_USER?.trim();
-  const pass = process.env.SMTP_PASS?.trim();
-  const port = Number(process.env.SMTP_PORT?.trim() || "465");
-  const secureRaw = (process.env.SMTP_SECURE?.trim() || "true").toLowerCase();
+  const host = readCleanEnv("SMTP_HOST");
+  const user = readCleanEnv("SMTP_USER");
+  const pass = readCleanEnv("SMTP_PASS");
+  const port = Number(readCleanEnv("SMTP_PORT", "465"));
+  const secureRaw = readCleanEnv("SMTP_SECURE", "true").toLowerCase();
   const secure = secureRaw !== "false" && secureRaw !== "0";
 
   if (!host || !user || !pass) {
@@ -118,7 +119,7 @@ async function sendViaSmtp(message: EmailMessage): Promise<void> {
   }
 
   const from =
-    process.env.SMTP_FROM?.trim() || process.env.EMAIL_FROM?.trim() || user;
+    readCleanEnv("SMTP_FROM") || readCleanEnv("EMAIL_FROM") || user;
 
   const transporter = nodemailer.createTransport({
     host,

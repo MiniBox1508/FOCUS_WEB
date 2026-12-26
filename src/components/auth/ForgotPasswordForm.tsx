@@ -15,7 +15,13 @@ import {
 } from "@/lib/email-policy";
 import { TurnstileWidget } from "./TurnstileWidget";
 
-export function ForgotPasswordForm() {
+export interface ForgotPasswordFormProps {
+  turnstileSiteKey?: string;
+}
+
+export function ForgotPasswordForm({
+  turnstileSiteKey,
+}: ForgotPasswordFormProps) {
   const [email, setEmail] = useState("");
   const [website, setWebsite] = useState("");
   const [turnstileToken, setTurnstileToken] = useState("");
@@ -145,6 +151,7 @@ export function ForgotPasswordForm() {
         </div>
 
         <TurnstileWidget
+          siteKey={turnstileSiteKey}
           onTokenChange={setTurnstileToken}
           resetKey={turnstileResetKey}
         />

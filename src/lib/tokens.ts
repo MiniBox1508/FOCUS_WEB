@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { readCleanEnv } from "./env";
 
 export const EMAIL_VERIFY_TOKEN_TTL_MS = 30 * 60 * 1000; // 30 minutes
 export const PASSWORD_RESET_TOKEN_TTL_MS = 30 * 60 * 1000; // 30 minutes
@@ -12,12 +13,12 @@ export function hashOpaqueToken(rawToken: string): string {
 }
 
 export function getAppBaseUrl(request?: Request): string {
-  const configured = process.env.APP_URL?.trim();
+  const configured = readCleanEnv("APP_URL");
   if (configured) {
     return configured.replace(/\/+$/, "");
   }
 
-  const renderExternalUrl = process.env.RENDER_EXTERNAL_URL?.trim();
+  const renderExternalUrl = readCleanEnv("RENDER_EXTERNAL_URL");
   if (renderExternalUrl) {
     return renderExternalUrl.replace(/\/+$/, "");
   }

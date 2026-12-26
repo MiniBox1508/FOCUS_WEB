@@ -1,6 +1,15 @@
+import { readCleanEnv } from "./env";
+
 export interface BotVerificationResult {
   ok: boolean;
   error?: string;
+}
+
+export function getTurnstileSiteKey(): string {
+  return (
+    readCleanEnv("NEXT_PUBLIC_TURNSTILE_SITE_KEY") ||
+    readCleanEnv("TURNSTILE_SITE_KEY")
+  );
 }
 
 export function verifyOrigin(request: Request): BotVerificationResult {
@@ -24,7 +33,7 @@ export function verifyOrigin(request: Request): BotVerificationResult {
     allowedHosts.add(requestHost.toLowerCase());
   }
 
-  const appUrl = process.env.APP_URL?.trim();
+  const appUrl = readCleanEnv("APP_URL");
   if (appUrl) {
     try {
       allowedHosts.add(new URL(appUrl).host.toLowerCase());
@@ -33,7 +42,7 @@ export function verifyOrigin(request: Request): BotVerificationResult {
     }
   }
 
-  const renderExternalUrl = process.env.RENDER_EXTERNAL_URL?.trim();
+  const renderExternalUrl = readCleanEnv("RENDER_EXTERNAL_URL");
   if (renderExternalUrl) {
     try {
       allowedHosts.add(new URL(renderExternalUrl).host.toLowerCase());
@@ -60,7 +69,7 @@ export async function verifyTurnstileToken(input: {
   token?: string | null;
   remoteIp?: string;
 }): Promise<BotVerificationResult> {
-  const secretKey = process.env.TURNSTILE_SECRET_KEY?.trim() ?? "";
+  const secretKey = readCleanEnv("TURNSTILE_SECRET_KEY");
 
   if (!secretKey) {
     if (process.env.NODE_ENV === "production") {

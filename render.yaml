@@ -26,7 +26,7 @@ services:
       - key: AUTH_JWT_SECRET
         sync: false
       - key: ADMIN_USERNAME
-        sync: false
+        value: imnothung
       - key: ADMIN_PASSWORD
         sync: false
       - key: RESEND_API_KEY
@@ -34,11 +34,11 @@ services:
       - key: RESEND_FROM
         sync: false
       - key: SMTP_HOST
-        sync: false
+        value: smtp.gmail.com
       - key: SMTP_PORT
-        sync: false
+        value: "465"
       - key: SMTP_SECURE
-        sync: false
+        value: "true"
       - key: SMTP_USER
         sync: false
       - key: SMTP_PASS

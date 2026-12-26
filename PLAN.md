@@ -404,3 +404,21 @@
 
 > ✅ Kết quả kiểm thử Phần 12: `npx prisma validate` (passed), `npx prisma generate` (passed — Prisma Client v6.19.3), `npm run typecheck` (passed), `npm test` (23/23 files, 125/125 passed), `npm run build` (passed — Next.js 15.5.31, Middleware 39.6 kB, 25/25 routes compiled cleanly; có 2 cảnh báo không chặn từ module `deflate.js` không dùng tới của `jose`).
 > ✅ Cập nhật triển khai Render Blueprints: `getAppBaseUrl()` và `verifyOrigin()` tự động hỗ trợ biến `RENDER_EXTERNAL_URL` (cùng header proxy `x-forwarded-proto` / `x-forwarded-host`), đã bỏ `APP_URL` và `EMAIL_FROM` khỏi `render.yaml` để không cần nhập biến thừa trên Blueprints.
+
+
+### Phần 12.1: Fix Bug Turnstile Runtime, Chuẩn hóa Env & Render Blueprint
+- **Nguyên nhân gốc đã xác định**:
+  1. Service `focus-app` trên Render hiện chỉ có 3 biến môi trường (`DATABASE_URL`, `NODE_ENV`, `NODE_VERSION`); 13 biến mới (`sync: false`) chưa được thiết lập trên Render Dashboard nên build log in `Skipping admin account seed: ADMIN_PASSWORD environment variable is not set.` và `/api/auth/register` trả `403 Forbidden` (`"Hệ thống chưa cấu hình khóa xác minh chống bot (Turnstile)"`).
+  2. `TurnstileWidget` đọc trực tiếp `process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY` ở Client Component (bị đóng cứng lúc build, không nhận giá trị runtime khi cập nhật env), và chưa hiển thị cảnh báo/nút thử lại nếu Cloudflare báo lỗi tải script hoặc sai domain.
+  3. Chưa tự loại bỏ dấu ngoặc kép/đơn bao ngoài nếu copy giá trị từ `.env` dán vào Render Dashboard.
+- **Kế hoạch khắc phục (Phần A — Code)**:
+  - [x] Tạo `src/lib/env.ts` (Edge-safe) với `stripOuterQuotes()` và `readCleanEnv()`, áp dụng cho `bot-protection.ts`, `jwt.ts`, `tokens.ts`, `mailer.ts`, và `prisma/seed.ts`.
+  - [x] Thêm `getTurnstileSiteKey()` trong `bot-protection.ts` và truyền `turnstileSiteKey` runtime từ Server Components (`/register`, `/login`, `/forgot-password` với `dynamic = "force-dynamic"`).
+  - [x] Nâng cấp `TurnstileWidget.tsx`: nhận prop `siteKey?: string`, bắt `expired-callback`, `error-callback`, lỗi tải `<script>`, hiển thị thông báo rõ ràng + nút thử tải lại widget.
+  - [x] Tối ưu `render.yaml`: đặt `value:` sẵn cho các biến cấu hình cố định không nhạy cảm (`ADMIN_USERNAME`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`), giữ `sync: false` cho 9 biến bí mật/riêng biệt.
+  - [x] Bổ sung test cho `readCleanEnv`, `getTurnstileSiteKey`, và `TurnstileWidget`; chạy `typecheck`, `test`, `build`, cập nhật kết quả và commit/push.
+
+> ✅ Kết quả kiểm thử Phần 12.1: `npm run typecheck` (passed), `npm test` (25/25 files, 133/133 passed), `npm run build` (passed — 0 warnings, Next.js 15.5.31, Middleware 39.7 kB).
+- **Phần B — Cấu hình thủ công trên Cloudflare & Render**:
+  - [ ] Thêm hostname `focus-app-113r.onrender.com` vào Cloudflare Turnstile widget.
+  - [ ] Thêm các biến bí mật vào Render Dashboard (`focus-app` → Environment) và bấm **Manual Deploy → Clear build cache & deploy**.

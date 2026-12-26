@@ -1,7 +1,12 @@
 import { Suspense } from "react";
 import { LoginForm } from "@/components/auth/LoginForm";
+import { getTurnstileSiteKey } from "@/lib/bot-protection";
+
+export const dynamic = "force-dynamic";
 
 export default function LoginPage() {
+  const turnstileSiteKey = getTurnstileSiteKey();
+
   return (
     <section className="py-6 sm:py-10">
       <Suspense
@@ -11,7 +16,7 @@ export default function LoginPage() {
           </div>
         }
       >
-        <LoginForm />
+        <LoginForm turnstileSiteKey={turnstileSiteKey} />
       </Suspense>
     </section>
   );

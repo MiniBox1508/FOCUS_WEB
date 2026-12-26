@@ -1,4 +1,5 @@
 import { PrismaClient } from "@prisma/client";
+import { readCleanEnv } from "../src/lib/env";
 import { seedAdminAccount, seedDefaultWheelOptions } from "./seed-utils";
 
 const prisma = new PrismaClient();
@@ -10,8 +11,8 @@ async function main() {
   });
   console.log(`Seed completed. Total default wheel_options: ${totalOptions}`);
 
-  const adminUsername = (process.env.ADMIN_USERNAME ?? "imnothung").trim();
-  const adminPassword = process.env.ADMIN_PASSWORD ?? "";
+  const adminUsername = readCleanEnv("ADMIN_USERNAME", "imnothung");
+  const adminPassword = readCleanEnv("ADMIN_PASSWORD");
 
   if (adminPassword.length > 0) {
     await seedAdminAccount(prisma, {

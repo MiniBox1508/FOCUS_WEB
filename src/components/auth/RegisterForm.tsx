@@ -17,7 +17,11 @@ import {
 } from "@/lib/email-policy";
 import { TurnstileWidget } from "./TurnstileWidget";
 
-export function RegisterForm() {
+export interface RegisterFormProps {
+  turnstileSiteKey?: string;
+}
+
+export function RegisterForm({ turnstileSiteKey }: RegisterFormProps) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
@@ -178,6 +182,7 @@ export function RegisterForm() {
         )}
 
         <TurnstileWidget
+          siteKey={turnstileSiteKey}
           onTokenChange={setTurnstileToken}
           resetKey={turnstileResetKey}
         />
@@ -324,6 +329,7 @@ export function RegisterForm() {
         </div>
 
         <TurnstileWidget
+          siteKey={turnstileSiteKey}
           onTokenChange={setTurnstileToken}
           resetKey={turnstileResetKey}
         />

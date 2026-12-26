@@ -1,9 +1,10 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ForgotPasswordForm } from "../ForgotPasswordForm";
 import { LoginForm } from "../LoginForm";
 import { RegisterForm } from "../RegisterForm";
 import { ResetPasswordForm } from "../ResetPasswordForm";
+import { TurnstileWidget } from "../TurnstileWidget";
 
 const mockPush = vi.fn();
 const mockRefresh = vi.fn();
@@ -20,6 +21,10 @@ describe("Auth UI forms", () => {
     mockPush.mockReset();
     mockRefresh.mockReset();
     mockSearchParams = new URLSearchParams();
+  });
+
+  afterEach(() => {
+    delete window.turnstile;
   });
 
   it("renders LoginForm and handles admin login redirect to /admin", async () => {
@@ -133,5 +138,54 @@ describe("Auth UI forms", () => {
     expect(
       await screen.findByText(/Đặt lại mật khẩu thành công!/i),
     ).toBeInTheDocument();
+  });
+});
+
+describe("TurnstileWidget runtime siteKey and error feedback", () => {
+  it("renders widget using runtime siteKey prop and shows error banner on error-callback", async () => {
+    const captured: {
+      options: {
+        sitekey: string;
+        callback: (token: string) => void;
+        "error-callback": () => void;
+        "expired-callback": () => void;
+      } | null;
+    } = { options: null };
+
+    window.turnstile = {
+      render: vi.fn((_el, options) => {
+        captured.options = options;
+        return "widget-1";
+      }),
+      reset: vi.fn(),
+      remove: vi.fn(),
+    };
+
+    const onTokenChange = vi.fn();
+    render(
+      <TurnstileWidget
+        siteKey="0x4RUNTIME_SITE_KEY"
+        onTokenChange={onTokenChange}
+      />,
+    );
+
+    expect(screen.getByTestId("turnstile-widget")).toBeInTheDocument();
+    expect(window.turnstile.render).toHaveBeenCalledTimes(1);
+    expect(captured.options?.sitekey).toBe("0x4RUNTIME_SITE_KEY");
+
+    // Simulate Cloudflare error callback (e.g., hostname not allowed)
+    captured.options?.["error-callback"]();
+    expect(
+      await screen.findByText(/Không thể tải xác minh Cloudflare Turnstile/i),
+    ).toBeInTheDocument();
+    expect(onTokenChange).toHaveBeenCalledWith("");
+
+    // Retry button re-renders the widget
+    fireEvent.click(
+      screen.getByRole("button", { name: /Thử tải lại xác minh/i }),
+    );
+    await waitFor(() => {
+      expect(window.turnstile?.render).toHaveBeenCalledTimes(2);
+    });
   });
 });

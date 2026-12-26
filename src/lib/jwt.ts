@@ -1,4 +1,5 @@
 import { jwtVerify, SignJWT } from "jose";
+import { readCleanEnv } from "./env";
 
 export const AUTH_COOKIE_NAME = "focus_auth_token";
 export const AUTH_TOKEN_TTL_SECONDS = 60 * 60 * 24 * 7; // 7 days
@@ -17,7 +18,7 @@ const DEV_FALLBACK_SECRET =
   "focus-app-local-dev-jwt-secret-change-in-production-32chars";
 
 function getJwtSecretBytes(): Uint8Array {
-  const configured = process.env.AUTH_JWT_SECRET?.trim() ?? "";
+  const configured = readCleanEnv("AUTH_JWT_SECRET");
 
   if (configured.length >= 32) {
     return new TextEncoder().encode(configured);
