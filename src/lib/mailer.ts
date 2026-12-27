@@ -1,8 +1,43 @@
+import crypto from "node:crypto";
 import nodemailer from "nodemailer";
 import { readCleanEnv } from "./env";
 import { prisma } from "./prisma";
 
-export type MailProviderName = "resend" | "smtp" | "console";
+export type MailProviderName = "gmail-api" | "smtp" | "console";
+
+export type MailErrorCode =
+  | "NO_PROVIDER_CONFIGURED"
+  | "OAUTH_INVALID_GRANT"
+  | "PROVIDER_CONFIG_ERROR"
+  | "PROVIDER_QUOTA_EXCEEDED"
+  | "PROVIDER_TIMEOUT"
+  | "PROVIDER_UNAVAILABLE";
+
+export class MailDeliveryError extends Error {
+  readonly code: MailErrorCode;
+  readonly provider?: MailProviderName;
+  readonly statusCode?: number;
+
+  constructor(
+    message: string,
+    code: MailErrorCode,
+    provider?: MailProviderName,
+    statusCode?: number,
+  ) {
+    super(message);
+    this.name = "MailDeliveryError";
+    this.code = code;
+    this.provider = provider;
+    this.statusCode = statusCode;
+  }
+}
+
+export function getMailErrorCode(error: unknown): MailErrorCode {
+  if (error instanceof MailDeliveryError) {
+    return error.code;
+  }
+  return "PROVIDER_UNAVAILABLE";
+}
 
 export interface EmailMessage {
   to: string;
@@ -16,20 +51,48 @@ export interface SendEmailResult {
   failoverUsed: boolean;
 }
 
-export const RESEND_TIMEOUT_MS = 10_000;
+export const GMAIL_API_TIMEOUT_MS = 10_000;
 export const SMTP_CONNECTION_TIMEOUT_MS = 8_000;
 export const SMTP_GREETING_TIMEOUT_MS = 8_000;
 export const SMTP_SOCKET_TIMEOUT_MS = 10_000;
 
+const GOOGLE_OAUTH_TOKEN_URL = "https://oauth2.googleapis.com/token";
+const GMAIL_SEND_URL =
+  "https://gmail.googleapis.com/gmail/v1/users/me/messages/send";
+const TOKEN_EXPIRY_BUFFER_MS = 60_000;
+
+interface CachedAccessToken {
+  token: string;
+  expiresAtMs: number;
+}
+
+const gmailTokenCache = new Map<string, CachedAccessToken>();
+
 const ROUND_ROBIN_KEY = "mailer:rr:index";
 let inMemoryRoundRobinIndex = 0;
 
-function getConfiguredProviders(): Array<"resend" | "smtp"> {
-  const providers: Array<"resend" | "smtp"> = [];
+function getGmailCredentials(): {
+  clientId: string;
+  clientSecret: string;
+  refreshToken: string;
+} | null {
+  const clientId = readCleanEnv("GMAIL_CLIENT_ID");
+  const clientSecret = readCleanEnv("GMAIL_CLIENT_SECRET");
+  const refreshToken = readCleanEnv("GMAIL_REFRESH_TOKEN");
 
-  const hasResend = Boolean(readCleanEnv("RESEND_API_KEY"));
-  if (hasResend) {
-    providers.push("resend");
+  if (!clientId || !clientSecret || !refreshToken) {
+    return null;
+  }
+
+  return { clientId, clientSecret, refreshToken };
+}
+
+function getConfiguredProviders(): Array<"gmail-api" | "smtp"> {
+  const providers: Array<"gmail-api" | "smtp"> = [];
+
+  const hasGmailApi = Boolean(getGmailCredentials());
+  if (hasGmailApi) {
+    providers.push("gmail-api");
   }
 
   const hasSmtpCreds = Boolean(
@@ -45,7 +108,7 @@ function getConfiguredProviders(): Array<"resend" | "smtp"> {
       ? false
       : smtpEnabledRaw === "true" || smtpEnabledRaw === "1"
         ? true
-        : !(hasResend && isRender);
+        : !(hasGmailApi && isRender);
 
   if (shouldEnableSmtp && hasSmtpCreds) {
     providers.push("smtp");
@@ -54,8 +117,252 @@ function getConfiguredProviders(): Array<"resend" | "smtp"> {
   return providers;
 }
 
-export function resetMailerRoundRobinForTests(): void {
+export function resetMailerStateForTests(): void {
   inMemoryRoundRobinIndex = 0;
+  gmailTokenCache.clear();
+}
+
+export function resetMailerRoundRobinForTests(): void {
+  resetMailerStateForTests();
+}
+
+function sanitizeHeaderValue(value: string): string {
+  return value.replace(/[\r\n]+/g, " ").trim();
+}
+
+function encodeRfc2047(value: string): string {
+  const sanitized = sanitizeHeaderValue(value);
+  if (/^[\x20-\x7E]*$/.test(sanitized)) {
+    return sanitized;
+  }
+  return `=?UTF-8?B?${Buffer.from(sanitized, "utf8").toString("base64")}?=`;
+}
+
+function formatFromHeader(rawFrom: string): string {
+  const sanitized = sanitizeHeaderValue(rawFrom);
+  const match = sanitized.match(/^(.+?)\s*<([^<>]+)>$/);
+  if (!match) {
+    return sanitized;
+  }
+  const displayName = match[1].trim().replace(/^"(.*)"$/, "$1");
+  const address = match[2].trim();
+  if (!displayName) {
+    return address;
+  }
+  return `${encodeRfc2047(displayName)} <${address}>`;
+}
+
+function toBase64Url(input: string): string {
+  return Buffer.from(input, "utf8")
+    .toString("base64")
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/g, "");
+}
+
+function buildRawMimeMessage(input: {
+  from?: string;
+  to: string;
+  subject: string;
+  text: string;
+  html: string;
+}): string {
+  const boundary = `focusapp_${crypto.randomBytes(12).toString("hex")}`;
+  const headers: string[] = [];
+
+  if (input.from) {
+    headers.push(`From: ${formatFromHeader(input.from)}`);
+  }
+  headers.push(`To: ${sanitizeHeaderValue(input.to)}`);
+  headers.push(`Subject: ${encodeRfc2047(input.subject)}`);
+  headers.push(`Date: ${new Date().toUTCString()}`);
+  headers.push("MIME-Version: 1.0");
+  headers.push(`Content-Type: multipart/alternative; boundary="${boundary}"`);
+
+  const textBase64 = Buffer.from(input.text, "utf8").toString("base64");
+  const htmlBase64 = Buffer.from(input.html, "utf8").toString("base64");
+
+  const mimeLines = [
+    ...headers,
+    "",
+    `--${boundary}`,
+    'Content-Type: text/plain; charset="UTF-8"',
+    "Content-Transfer-Encoding: base64",
+    "",
+    textBase64,
+    "",
+    `--${boundary}`,
+    'Content-Type: text/html; charset="UTF-8"',
+    "Content-Transfer-Encoding: base64",
+    "",
+    htmlBase64,
+    "",
+    `--${boundary}--`,
+  ];
+
+  return toBase64Url(mimeLines.join("\r\n"));
+}
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs: number,
+  provider: MailProviderName,
+  label: string,
+): Promise<Response> {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    return await fetch(url, {
+      ...init,
+      signal: controller.signal,
+    });
+  } catch (error) {
+    if (error instanceof Error && error.name === "AbortError") {
+      throw new MailDeliveryError(
+        `${label} timed out after ${timeoutMs}ms`,
+        "PROVIDER_TIMEOUT",
+        provider,
+      );
+    }
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new MailDeliveryError(
+      `${label} request failed: ${detail}`,
+      "PROVIDER_UNAVAILABLE",
+      provider,
+    );
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+async function getGmailAccessToken(
+  creds: { clientId: string; clientSecret: string; refreshToken: string },
+  forceRefresh = false,
+): Promise<string> {
+  const cacheKey = `${creds.clientId}:${creds.refreshToken}`;
+  const now = Date.now();
+
+  if (!forceRefresh) {
+    const cached = gmailTokenCache.get(cacheKey);
+    if (cached && cached.expiresAtMs > now) {
+      return cached.token;
+    }
+  } else {
+    gmailTokenCache.delete(cacheKey);
+  }
+
+  const body = new URLSearchParams({
+    client_id: creds.clientId,
+    client_secret: creds.clientSecret,
+    refresh_token: creds.refreshToken,
+    grant_type: "refresh_token",
+  });
+
+  const response = await fetchWithTimeout(
+    GOOGLE_OAUTH_TOKEN_URL,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/x-www-form-urlencoded",
+      },
+      body: body.toString(),
+    },
+    GMAIL_API_TIMEOUT_MS,
+    "gmail-api",
+    "Google OAuth token exchange",
+  );
+
+  const rawBody = await response.text().catch(() => "");
+  let parsed: {
+    access_token?: unknown;
+    expires_in?: unknown;
+    error?: unknown;
+    error_description?: unknown;
+  } | null = null;
+
+  if (rawBody) {
+    try {
+      parsed = JSON.parse(rawBody) as {
+        access_token?: unknown;
+        expires_in?: unknown;
+        error?: unknown;
+        error_description?: unknown;
+      };
+    } catch {
+      parsed = null;
+    }
+  }
+
+  if (!response.ok) {
+    const oauthError =
+      typeof parsed?.error === "string" ? parsed.error : "";
+    const oauthDescription =
+      typeof parsed?.error_description === "string"
+        ? parsed.error_description
+        : rawBody;
+
+    if (oauthError === "invalid_grant") {
+      throw new MailDeliveryError(
+        "Gmail OAuth refresh token invalid or expired (invalid_grant). Verify GMAIL_REFRESH_TOKEN and ensure Google OAuth consent screen is set to In production.",
+        "OAUTH_INVALID_GRANT",
+        "gmail-api",
+        response.status,
+      );
+    }
+    if (response.status === 429) {
+      throw new MailDeliveryError(
+        `Google OAuth rate limit exceeded (${response.status}): ${oauthDescription}`,
+        "PROVIDER_QUOTA_EXCEEDED",
+        "gmail-api",
+        response.status,
+      );
+    }
+    if (
+      response.status === 400 ||
+      response.status === 401 ||
+      response.status === 403
+    ) {
+      throw new MailDeliveryError(
+        `Google OAuth configuration error (${response.status}): ${oauthError || oauthDescription}`,
+        "PROVIDER_CONFIG_ERROR",
+        "gmail-api",
+        response.status,
+      );
+    }
+    throw new MailDeliveryError(
+      `Google OAuth failed (${response.status}): ${oauthDescription}`,
+      "PROVIDER_UNAVAILABLE",
+      "gmail-api",
+      response.status,
+    );
+  }
+
+  const accessToken =
+    typeof parsed?.access_token === "string" ? parsed.access_token.trim() : "";
+  if (!accessToken) {
+    throw new MailDeliveryError(
+      "Google OAuth response did not include an access_token",
+      "PROVIDER_UNAVAILABLE",
+      "gmail-api",
+      response.status,
+    );
+  }
+
+  const expiresInSec =
+    typeof parsed?.expires_in === "number" &&
+    Number.isFinite(parsed.expires_in) &&
+    parsed.expires_in > 0
+      ? parsed.expires_in
+      : 3600;
+
+  gmailTokenCache.set(cacheKey, {
+    token: accessToken,
+    expiresAtMs: now + Math.max(0, expiresInSec * 1000 - TOKEN_EXPIRY_BUFFER_MS),
+  });
+
+  return accessToken;
 }
 
 async function getNextRoundRobinIndex(): Promise<number> {
@@ -91,49 +398,92 @@ async function getNextRoundRobinIndex(): Promise<number> {
   return current;
 }
 
-async function sendViaResend(message: EmailMessage): Promise<void> {
-  const apiKey = readCleanEnv("RESEND_API_KEY");
-  if (!apiKey) {
-    throw new Error("RESEND_API_KEY is not configured");
+async function sendViaGmailApi(message: EmailMessage): Promise<void> {
+  const creds = getGmailCredentials();
+  if (!creds) {
+    throw new MailDeliveryError(
+      "Gmail API OAuth credentials are not configured",
+      "PROVIDER_CONFIG_ERROR",
+      "gmail-api",
+    );
   }
 
   const from =
-    readCleanEnv("RESEND_FROM") ||
+    readCleanEnv("GMAIL_FROM") ||
     readCleanEnv("EMAIL_FROM") ||
-    "FocusApp <onboarding@resend.dev>";
+    readCleanEnv("SMTP_USER") ||
+    "";
 
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), RESEND_TIMEOUT_MS);
+  const raw = buildRawMimeMessage({
+    from: from || undefined,
+    to: message.to,
+    subject: message.subject,
+    text: message.text,
+    html: message.html,
+  });
 
-  let response: Response;
-  try {
-    response = await fetch("https://api.resend.com/emails", {
+  const payload = JSON.stringify({ raw });
+  const cacheKey = `${creds.clientId}:${creds.refreshToken}`;
+
+  let accessToken = await getGmailAccessToken(creds, false);
+  let response = await fetchWithTimeout(
+    GMAIL_SEND_URL,
+    {
       method: "POST",
       headers: {
-        Authorization: `Bearer ${apiKey}`,
+        Authorization: `Bearer ${accessToken}`,
         "Content-Type": "application/json",
       },
-      body: JSON.stringify({
-        from,
-        to: [message.to],
-        subject: message.subject,
-        html: message.html,
-        text: message.text,
-      }),
-      signal: controller.signal,
-    });
-  } catch (error) {
-    if (error instanceof Error && error.name === "AbortError") {
-      throw new Error(`Resend API timed out after ${RESEND_TIMEOUT_MS}ms`);
-    }
-    throw error;
-  } finally {
-    clearTimeout(timeoutId);
+      body: payload,
+    },
+    GMAIL_API_TIMEOUT_MS,
+    "gmail-api",
+    "Gmail API send",
+  );
+
+  if (response.status === 401) {
+    gmailTokenCache.delete(cacheKey);
+    accessToken = await getGmailAccessToken(creds, true);
+    response = await fetchWithTimeout(
+      GMAIL_SEND_URL,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          "Content-Type": "application/json",
+        },
+        body: payload,
+      },
+      GMAIL_API_TIMEOUT_MS,
+      "gmail-api",
+      "Gmail API send",
+    );
   }
 
   if (!response.ok) {
     const body = await response.text().catch(() => "");
-    throw new Error(`Resend API failed (${response.status}): ${body}`);
+    if (response.status === 401 || response.status === 403) {
+      throw new MailDeliveryError(
+        `Gmail API authorization/config error (${response.status}). Verify Gmail API is enabled and OAuth scope includes https://www.googleapis.com/auth/gmail.send. Detail: ${body}`,
+        "PROVIDER_CONFIG_ERROR",
+        "gmail-api",
+        response.status,
+      );
+    }
+    if (response.status === 429) {
+      throw new MailDeliveryError(
+        `Gmail API quota/rate limit exceeded (${response.status}): ${body}`,
+        "PROVIDER_QUOTA_EXCEEDED",
+        "gmail-api",
+        response.status,
+      );
+    }
+    throw new MailDeliveryError(
+      `Gmail API failed (${response.status}): ${body}`,
+      "PROVIDER_UNAVAILABLE",
+      "gmail-api",
+      response.status,
+    );
   }
 }
 
@@ -146,7 +496,11 @@ async function sendViaSmtp(message: EmailMessage): Promise<void> {
   const secure = secureRaw !== "false" && secureRaw !== "0";
 
   if (!host || !user || !pass) {
-    throw new Error("SMTP credentials are not configured");
+    throw new MailDeliveryError(
+      "SMTP credentials are not configured",
+      "PROVIDER_CONFIG_ERROR",
+      "smtp",
+    );
   }
 
   const from =
@@ -162,21 +516,50 @@ async function sendViaSmtp(message: EmailMessage): Promise<void> {
     socketTimeout: SMTP_SOCKET_TIMEOUT_MS,
   });
 
-  await transporter.sendMail({
-    from,
-    to: message.to,
-    subject: message.subject,
-    html: message.html,
-    text: message.text,
-  });
+  try {
+    await transporter.sendMail({
+      from,
+      to: message.to,
+      subject: message.subject,
+      html: message.html,
+      text: message.text,
+    });
+  } catch (error) {
+    if (error instanceof MailDeliveryError) {
+      throw error;
+    }
+    const errObj = error as { code?: unknown; message?: unknown };
+    const codeStr = typeof errObj?.code === "string" ? errObj.code : "";
+    const detail = error instanceof Error ? error.message : String(error);
+
+    if (codeStr === "ETIMEDOUT" || /timeout/i.test(detail)) {
+      throw new MailDeliveryError(
+        `SMTP timed out: ${detail}`,
+        "PROVIDER_TIMEOUT",
+        "smtp",
+      );
+    }
+    if (codeStr === "EAUTH") {
+      throw new MailDeliveryError(
+        `SMTP authentication failed: ${detail}`,
+        "PROVIDER_CONFIG_ERROR",
+        "smtp",
+      );
+    }
+    throw new MailDeliveryError(
+      `SMTP send failed: ${detail}`,
+      "PROVIDER_UNAVAILABLE",
+      "smtp",
+    );
+  }
 }
 
 async function sendWithProvider(
-  provider: "resend" | "smtp",
+  provider: "gmail-api" | "smtp",
   message: EmailMessage,
 ): Promise<void> {
-  if (provider === "resend") {
-    await sendViaResend(message);
+  if (provider === "gmail-api") {
+    await sendViaGmailApi(message);
     return;
   }
   await sendViaSmtp(message);
@@ -192,8 +575,9 @@ export async function sendEmail(message: EmailMessage): Promise<SendEmailResult>
       );
       return { provider: "console", failoverUsed: false };
     }
-    throw new Error(
-      "No email provider configured. Set RESEND_API_KEY and/or SMTP_HOST/SMTP_USER/SMTP_PASS.",
+    throw new MailDeliveryError(
+      "No email provider configured. Set GMAIL_CLIENT_ID/GMAIL_CLIENT_SECRET/GMAIL_REFRESH_TOKEN and/or SMTP_HOST/SMTP_USER/SMTP_PASS.",
+      "NO_PROVIDER_CONFIGURED",
     );
   }
 
@@ -206,19 +590,33 @@ export async function sendEmail(message: EmailMessage): Promise<SendEmailResult>
   ];
 
   const errors: string[] = [];
+  let lastErrorCode: MailErrorCode = "PROVIDER_UNAVAILABLE";
+  let lastProvider: MailProviderName | undefined;
+  let lastStatusCode: number | undefined;
+
   for (let idx = 0; idx < orderedProviders.length; idx++) {
     const provider = orderedProviders[idx];
     try {
       await sendWithProvider(provider, message);
       return { provider, failoverUsed: idx > 0 };
     } catch (error) {
+      const code = getMailErrorCode(error);
       const detail = error instanceof Error ? error.message : String(error);
-      console.error(`[Mailer] Provider "${provider}" failed:`, detail);
+      lastErrorCode = code;
+      lastProvider = provider;
+      lastStatusCode =
+        error instanceof MailDeliveryError ? error.statusCode : undefined;
+      console.error(`[Mailer] Provider "${provider}" failed (${code}):`, detail);
       errors.push(`${provider}: ${detail}`);
     }
   }
 
-  throw new Error(`All email providers failed: ${errors.join(" | ")}`);
+  throw new MailDeliveryError(
+    `All email providers failed: ${errors.join(" | ")}`,
+    lastErrorCode,
+    lastProvider,
+    lastStatusCode,
+  );
 }
 
 export async function sendVerificationEmail(input: {

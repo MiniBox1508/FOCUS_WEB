@@ -56,6 +56,13 @@ export function RegisterForm({ turnstileSiteKey }: RegisterFormProps) {
       return;
     }
 
+    if (Boolean(turnstileSiteKey?.trim()) && !turnstileToken) {
+      setError(
+        "Vui lòng hoàn thành xác minh chống bot (Cloudflare Turnstile) trước khi đăng ký.",
+      );
+      return;
+    }
+
     setIsSubmitting(true);
     const controller = new AbortController();
     const timeoutId = window.setTimeout(

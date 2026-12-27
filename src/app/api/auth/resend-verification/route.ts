@@ -11,13 +11,14 @@ import {
   verifyTurnstileToken,
 } from "@/lib/bot-protection";
 import { normalizeAndValidateEmail } from "@/lib/email-policy";
-import { sendVerificationEmail } from "@/lib/mailer";
+import { getMailErrorCode, sendVerificationEmail } from "@/lib/mailer";
 import { prisma } from "@/lib/prisma";
 import {
   consumeRateLimit,
   extractClientIp,
   hashRateLimitKeyPart,
   RATE_LIMIT_RULES,
+  releaseRateLimit,
 } from "@/lib/rate-limit";
 import {
   EMAIL_VERIFY_TOKEN_TTL_MS,
@@ -91,8 +92,9 @@ export async function POST(request: Request) {
   }
 
   const emailHash = hashRateLimitKeyPart(emailCheck.canonicalEmail);
+  const cooldownKey = `resend:cooldown:${emailHash}`;
   const emailCooldown = await consumeRateLimit({
-    key: `resend:cooldown:${emailHash}`,
+    key: cooldownKey,
     ...RATE_LIMIT_RULES.resendEmailCooldown,
   });
   if (!emailCooldown.allowed) {
@@ -107,8 +109,9 @@ export async function POST(request: Request) {
     );
   }
 
+  const hourlyKey = `resend:hourly:${emailHash}`;
   const emailHourly = await consumeRateLimit({
-    key: `resend:hourly:${emailHash}`,
+    key: hourlyKey,
     ...RATE_LIMIT_RULES.resendEmail1h,
   });
   if (!emailHourly.allowed) {
@@ -143,24 +146,14 @@ export async function POST(request: Request) {
   const tokenHash = hashOpaqueToken(rawToken);
   const expiresAt = new Date(now.getTime() + EMAIL_VERIFY_TOKEN_TTL_MS);
 
-  await prisma.$transaction(async (tx) => {
-    await tx.authToken.updateMany({
-      where: {
-        userId: user.id,
-        type: "EMAIL_VERIFY",
-        usedAt: null,
-      },
-      data: { usedAt: now },
-    });
-
-    await tx.authToken.create({
-      data: {
-        userId: user.id,
-        type: "EMAIL_VERIFY",
-        tokenHash,
-        expiresAt,
-      },
-    });
+  const createdToken = await prisma.authToken.create({
+    data: {
+      userId: user.id,
+      type: "EMAIL_VERIFY",
+      tokenHash,
+      expiresAt,
+    },
+    select: { id: true },
   });
 
   const baseUrl = getAppBaseUrl(request);
@@ -173,11 +166,35 @@ export async function POST(request: Request) {
     });
   } catch (error) {
     console.error("Failed to resend verification email:", error);
-    return errorResponse(
-      "Không thể gửi lại email xác thực lúc này. Vui lòng thử lại sau.",
-      502,
+    await Promise.allSettled([
+      prisma.authToken.delete({ where: { id: createdToken.id } }),
+      releaseRateLimit(cooldownKey),
+      releaseRateLimit(hourlyKey),
+    ]);
+    return NextResponse.json(
+      {
+        error:
+          "Không thể gửi lại email xác thực lúc này. Vui lòng thử lại sau.",
+        code: "EMAIL_SEND_FAILED",
+        mailErrorCode: getMailErrorCode(error),
+      },
+      { status: 502 },
     );
   }
+
+  await prisma.authToken
+    .updateMany({
+      where: {
+        userId: user.id,
+        type: "EMAIL_VERIFY",
+        usedAt: null,
+        id: { not: createdToken.id },
+      },
+      data: { usedAt: now },
+    })
+    .catch((err) => {
+      console.error("Failed to invalidate previous verification tokens:", err);
+    });
 
   return NextResponse.json({ ok: true, message: NEUTRAL_SUCCESS_MESSAGE });
 }

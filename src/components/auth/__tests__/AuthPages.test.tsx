@@ -310,6 +310,118 @@ describe("Auth UI forms", () => {
       await screen.findByText(/Đặt lại mật khẩu thành công!/i),
     ).toBeInTheDocument();
   });
+
+  it("blocks submit client-side when turnstileSiteKey is set and token is empty", async () => {
+    const mockFetch = vi.fn();
+    vi.stubGlobal("fetch", mockFetch);
+
+    // 1. RegisterForm
+    const { unmount: unmountRegister } = render(
+      <RegisterForm turnstileSiteKey="0x4TEST_SITE_KEY" />,
+    );
+    fireEvent.change(screen.getByLabelText("Email"), {
+      target: { value: "alice@gmail.com" },
+    });
+    fireEvent.change(screen.getByLabelText("Mật khẩu"), {
+      target: { value: "Password123!" },
+    });
+    fireEvent.change(screen.getByLabelText("Xác nhận mật khẩu"), {
+      target: { value: "Password123!" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Đăng ký" }));
+    expect(
+      await screen.findByText(/hoàn thành xác minh chống bot/i),
+    ).toBeInTheDocument();
+    expect(mockFetch).not.toHaveBeenCalled();
+    unmountRegister();
+
+    // 2. CheckEmailClient
+    mockSearchParams = new URLSearchParams(
+      "email=alice%40gmail.com&status=failed",
+    );
+    const { unmount: unmountCheck } = render(
+      <CheckEmailClient turnstileSiteKey="0x4TEST_SITE_KEY" />,
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Gửi lại email xác thực" }),
+    );
+    expect(
+      await screen.findByText(/hoàn thành xác minh chống bot/i),
+    ).toBeInTheDocument();
+    expect(mockFetch).not.toHaveBeenCalled();
+    unmountCheck();
+
+    // 3. ForgotPasswordForm
+    render(<ForgotPasswordForm turnstileSiteKey="0x4TEST_SITE_KEY" />);
+    fireEvent.change(screen.getByLabelText("Email tài khoản"), {
+      target: { value: "alice@gmail.com" },
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Gửi liên kết đặt lại mật khẩu" }),
+    );
+    expect(
+      await screen.findByText(/hoàn thành xác minh chống bot/i),
+    ).toBeInTheDocument();
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it("shows timeout error message when ForgotPasswordForm or LoginForm resend aborts", async () => {
+    const abortError = new Error("Aborted");
+    abortError.name = "AbortError";
+
+    // ForgotPasswordForm timeout
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        throw abortError;
+      }),
+    );
+    const { unmount } = render(<ForgotPasswordForm />);
+    fireEvent.change(screen.getByLabelText("Email tài khoản"), {
+      target: { value: "alice@gmail.com" },
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Gửi liên kết đặt lại mật khẩu" }),
+    );
+    expect(
+      await screen.findByText(/Yêu cầu đặt lại mật khẩu quá thời gian chờ/i),
+    ).toBeInTheDocument();
+    unmount();
+
+    // LoginForm resend verification timeout
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        if (url === "/api/auth/login") {
+          return new Response(
+            JSON.stringify({
+              error: "Email chưa được xác thực.",
+              code: "EMAIL_NOT_VERIFIED",
+              email: "unverified@gmail.com",
+            }),
+            { status: 403 },
+          );
+        }
+        throw abortError;
+      }),
+    );
+    render(<LoginForm />);
+    fireEvent.change(screen.getByLabelText("Email hoặc tên đăng nhập"), {
+      target: { value: "unverified@gmail.com" },
+    });
+    fireEvent.change(screen.getByLabelText("Mật khẩu"), {
+      target: { value: "Password123!" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Đăng nhập" }));
+
+    const resendBtn = await screen.findByRole("button", {
+      name: "Gửi lại email xác thực",
+    });
+    fireEvent.click(resendBtn);
+    expect(
+      await screen.findByText(/Yêu cầu gửi lại email quá thời gian chờ/i),
+    ).toBeInTheDocument();
+  });
 });
 
 describe("TurnstileWidget runtime siteKey and error feedback", () => {

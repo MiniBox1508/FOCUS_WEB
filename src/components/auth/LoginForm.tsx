@@ -16,6 +16,8 @@ import type { ClientUser } from "@/components/AuthProvider";
 import { useAuth } from "@/hooks/useAuth";
 import { TurnstileWidget } from "./TurnstileWidget";
 
+const RESEND_TIMEOUT_MS = 20_000;
+
 function getSafeNextPath(rawNext: string | null, role: ClientUser["role"]): string {
   if (role === "ADMIN") {
     return "/admin";
@@ -113,9 +115,22 @@ export function LoginForm({ turnstileSiteKey }: LoginFormProps) {
       return;
     }
 
+    if (Boolean(turnstileSiteKey?.trim()) && !turnstileToken) {
+      setError(
+        "Vui lòng hoàn thành xác minh chống bot (Cloudflare Turnstile) trước khi gửi lại email.",
+      );
+      return;
+    }
+
     setIsResending(true);
     setResendMessage(null);
     setError(null);
+
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(
+      () => controller.abort(),
+      RESEND_TIMEOUT_MS,
+    );
 
     try {
       const response = await fetch("/api/auth/resend-verification", {
@@ -125,6 +140,7 @@ export function LoginForm({ turnstileSiteKey }: LoginFormProps) {
           email: unverifiedEmail,
           turnstileToken,
         }),
+        signal: controller.signal,
       });
 
       const data = (await response.json().catch(() => null)) as {
@@ -143,9 +159,16 @@ export function LoginForm({ turnstileSiteKey }: LoginFormProps) {
         data?.message ?? "Đã gửi lại email xác thực. Vui lòng kiểm tra hộp thư.",
       );
       setResendCooldown(60);
-    } catch {
-      setError("Không thể kết nối máy chủ để gửi lại email xác thực.");
+    } catch (err) {
+      if (err instanceof Error && err.name === "AbortError") {
+        setError(
+          "Yêu cầu gửi lại email quá thời gian chờ. Vui lòng thử lại sau ít phút.",
+        );
+      } else {
+        setError("Không thể kết nối máy chủ để gửi lại email xác thực.");
+      }
     } finally {
+      window.clearTimeout(timeoutId);
       setIsResending(false);
     }
   };

@@ -80,6 +80,13 @@ export function CheckEmailClient({ turnstileSiteKey }: CheckEmailClientProps) {
       return;
     }
 
+    if (Boolean(turnstileSiteKey?.trim()) && !turnstileToken) {
+      setError(
+        "Vui lòng hoàn thành xác minh chống bot (Cloudflare Turnstile) trước khi gửi lại email.",
+      );
+      return;
+    }
+
     setIsResending(true);
     const controller = new AbortController();
     const timeoutId = window.setTimeout(

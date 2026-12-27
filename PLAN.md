@@ -448,3 +448,31 @@
 > ✅ Kết quả kiểm thử Phần 12.2: `npm run typecheck` (passed), `npm test` (25/25 files, 142/142 passed — bao gồm 5/5 trong `mailer.test.ts`, 6/6 trong `auth.test.ts`, 10/10 trong `AuthPages.test.tsx`, 3/3 trong `deployment-config.test.ts`), `npm run build` (passed — Next.js 15.5.31, route `/check-email` 5.01 kB / 112 kB, Middleware 39.5 kB).
 - **Lưu ý thủ công trên Render Dashboard**:
   - Đảm bảo đã cấu hình `RESEND_API_KEY` và `RESEND_FROM` (sử dụng domain đã xác minh trên Resend nếu cần gửi tới mọi email), cùng `SMTP_ENABLED=false` (hoặc xoá `SMTP_USER` / `SMTP_PASS`).
+
+
+### Phần 12.3: Loại bỏ hoàn toàn Resend, Chuyển sang Gmail REST API (OAuth2 HTTPS 443) & Fix Bugs Gửi Email (`502 Bad Gateway`)
+- **Bối cảnh & Nguyên nhân gốc đã xác định**:
+  1. Môi trường gặp lỗi: **Render production** (`POST /api/auth/resend-verification` trả `502 Bad Gateway`).
+  2. Mã `502` được các API route (`resend-verification`, `register`, `forgot-password`) chủ động trả về khi `sendVerificationEmail()` / `sendPasswordResetEmail()` ném exception.
+  3. Render Free chặn cổng SMTP (`25/465/587`) nên SMTP bị tắt mặc định (`SMTP_ENABLED="false"`). Khi chỉ còn Resend trên production (dù test chung 1 địa chỉ email), bất kỳ sai lệch cấu hình nào của Resend trên Render đều không có provider HTTPS dự phòng và trả thẳng `502`. Đồng thời `onboarding@resend.dev` bị Resend giới hạn sandbox khi gửi tới người dùng khác nếu không có tên miền riêng.
+  4. Lỗi logic đi kèm: `resend-verification` và `forgot-password` huỷ toàn bộ token cũ và trừ oan `emailCooldown`/`emailHourly` **trước** khi gửi email; khi gửi lỗi `502`, người dùng mất link cũ còn hạn và bị dính `429` oan khi thử lại.
+  5. `LoginForm` (nút gửi lại email xác thực) và `ForgotPasswordForm` chưa có `AbortController` timeout 20s; các form có Turnstile chưa kiểm tra sớm `turnstileToken` rỗng phía client.
+- **Quyết định đã chốt**:
+  1. Loại bỏ hoàn toàn dịch vụ Resend khỏi dự án (giữ nguyên các định danh nghiệp vụ gửi lại mail như `/api/auth/resend-verification`, `isResending`, `resendCooldown`).
+  2. Tích hợp provider **Gmail REST API (OAuth2 qua HTTPS cổng 443)** thuần `fetch` (zero-dependency, chạy được trên Render Free, gửi tới mọi Gmail/Outlook/Yahoo không cần mua tên miền riêng, đạt chuẩn SPF/DKIM/DMARC).
+  3. Gộp toàn bộ các bản sửa lỗi logic đi kèm (rollback token mới & rate-limit email khi `502`, phân loại lỗi `MailDeliveryError`, đồng bộ timeout 20s & kiểm tra Turnstile phía client).
+- **Kế hoạch triển khai**:
+  - [x] **Bước 1 — Mailer (`src/lib/mailer.ts`)**: Xoá toàn bộ mã nguồn Resend (`RESEND_TIMEOUT_MS`, `sendViaResend`, `RESEND_API_KEY`, `RESEND_FROM`, `api.resend.com`, `onboarding@resend.dev`); bổ sung `MailDeliveryError` & `getMailErrorCode`; tích hợp `gmail-api` (OAuth2 access token cache + auto-refresh 1 lần khi `401`, RFC 2822 MIME `multipart/alternative` UTF-8 + RFC 2047 subject/from + base64url, timeout `10_000ms`, chống header injection); giữ `smtp` cho local/VPS hỗ trợ SMTP kèm round-robin & failover.
+  - [x] **Bước 2 — Token & Rate-limit Rollback (`src/lib/rate-limit.ts`, `resend-verification`, `forgot-password`, `register`)**: Thêm `releaseRateLimit(key)`; chỉ vô hiệu hoá token cũ sau khi gửi email thành công; khi gửi thất bại `502` thì xoá token mới vừa tạo, hoàn lại `emailCooldown`/`emailHourly` (giữ `ipLimit`), và trả kèm `code: "EMAIL_SEND_FAILED"` + `mailErrorCode`.
+  - [x] **Bước 3 — Client Timeout & Turnstile (`LoginForm`, `ForgotPasswordForm`, `CheckEmailClient`, `RegisterForm`)**: Bổ sung `AbortController` timeout 20s cho `LoginForm` (resend) & `ForgotPasswordForm`, và kiểm tra sớm `turnstileSiteKey && !turnstileToken` trước khi gửi ở cả 4 component.
+  - [x] **Bước 4 — Cấu hình Deploy (`render.yaml`, `.env.example`)**: Xoá `RESEND_API_KEY`, `RESEND_FROM`; bổ sung `GMAIL_CLIENT_ID`, `GMAIL_CLIENT_SECRET`, `GMAIL_REFRESH_TOKEN`, `GMAIL_FROM` (`sync: false` trong `render.yaml`, giữ `SMTP_ENABLED="false"`).
+  - [x] **Bước 5 — Tests & Xác minh**: Cập nhật/bổ sung tests trong `src/lib/__tests__/mailer.test.ts`, `src/app/api/__tests__/auth.test.ts`, `src/components/auth/__tests__/AuthPages.test.tsx`, `src/lib/__tests__/deployment-config.test.ts`; quét sạch tham chiếu dịch vụ Resend; chạy `npx prisma validate`, `npm run typecheck`, `npm test`, `npm run build`.
+
+> ✅ Kết quả kiểm thử Phần 12.3: Quét mã nguồn không còn tham chiếu tới dịch vụ Resend (`RESEND_API_KEY`, `RESEND_FROM`, `api.resend.com`, `onboarding@resend.dev`, `sendViaResend`, provider `"resend"`); `npx prisma validate` (passed), `npm run typecheck` (passed), `npm test` (25/25 files, 149/149 passed — bao gồm 8/8 trong `mailer.test.ts`, 8/8 trong `auth.test.ts`, 12/12 trong `AuthPages.test.tsx`, 3/3 trong `deployment-config.test.ts`), `npm run build` (passed — 0 warnings, Next.js 15.5.31, Middleware 39.5 kB, 22/22 routes compiled cleanly).
+
+- **Checklist thao tác thủ công sau khi hoàn tất code**:
+  - [x] Tạo/chọn Project trên Google Cloud Console và bật **Gmail API**.
+  - [x] Cấu hình **OAuth consent screen** (External, scope `https://www.googleapis.com/auth/gmail.send`) và **Publish App sang In production** (tránh refresh token hết hạn sau 7 ngày).
+  - [x] Tạo **OAuth client ID (Web application)** với Authorized redirect URI `https://developers.google.com/oauthplayground` → lấy `GMAIL_CLIENT_ID`, `GMAIL_CLIENT_SECRET`.
+  - [x] Lấy `GMAIL_REFRESH_TOKEN` qua **Google OAuth 2.0 Playground** (dùng OAuth credentials riêng vừa tạo).
+  - [x] Cập nhật Render Dashboard & `.env` local: xoá `RESEND_API_KEY`, `RESEND_FROM`; thêm `GMAIL_CLIENT_ID`, `GMAIL_CLIENT_SECRET`, `GMAIL_REFRESH_TOKEN`, `GMAIL_FROM`; giữ `SMTP_ENABLED="false"` trên Render; deploy lại service.

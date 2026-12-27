@@ -22,7 +22,7 @@ const {
 
   const sendVerify = vi.fn(
     async (_input: { to: string; verifyUrl: string }) => ({
-      provider: "resend" as const,
+      provider: "gmail-api" as const,
       failoverUsed: false,
     }),
   );
@@ -212,15 +212,19 @@ const {
             userId: string;
             type: "EMAIL_VERIFY" | "PASSWORD_RESET";
             usedAt: null;
+            id?: { not?: string };
           };
           data: { usedAt: Date };
         }) => {
           let count = 0;
           for (const [id, row] of tokens.entries()) {
+            const notExcluded =
+              where.id?.not === undefined || row.id !== where.id.not;
             if (
               row.userId === where.userId &&
               row.type === where.type &&
-              row.usedAt === null
+              row.usedAt === null &&
+              notExcluded
             ) {
               tokens.set(id, { ...row, usedAt: data.usedAt });
               count += 1;
@@ -229,6 +233,12 @@ const {
           return { count };
         },
       ),
+      delete: vi.fn(async ({ where }: { where: { id: string } }) => {
+        const existing = tokens.get(where.id);
+        if (!existing) throw new Error("Token not found");
+        tokens.delete(where.id);
+        return existing;
+      }),
     },
     authRateLimit: {
       findUnique: vi.fn(async ({ where }: { where: { key: string } }) => {
@@ -267,6 +277,12 @@ const {
           return row;
         },
       ),
+      delete: vi.fn(async ({ where }: { where: { key: string } }) => {
+        const existing = rateLimits.get(where.key);
+        if (!existing) throw new Error("Rate limit not found");
+        rateLimits.delete(where.key);
+        return existing;
+      }),
     },
     wheelOption: {
       upsert: vi.fn(
@@ -328,9 +344,17 @@ vi.mock("@/lib/prisma", () => ({
 vi.mock("@/lib/mailer", () => ({
   sendVerificationEmail: mockSendVerificationEmail,
   sendPasswordResetEmail: mockSendPasswordResetEmail,
+  getMailErrorCode: (error: unknown) =>
+    error &&
+    typeof error === "object" &&
+    "code" in error &&
+    typeof (error as { code?: unknown }).code === "string"
+      ? (error as { code: string }).code
+      : "PROVIDER_UNAVAILABLE",
 }));
 
 import { POST as registerPost } from "@/app/api/auth/register/route";
+import { POST as resendVerificationPost } from "@/app/api/auth/resend-verification/route";
 import { POST as verifyEmailPost } from "@/app/api/auth/verify-email/route";
 import { POST as loginPost } from "@/app/api/auth/login/route";
 import { POST as forgotPasswordPost } from "@/app/api/auth/forgot-password/route";
@@ -670,5 +694,147 @@ describe("auth API routes", () => {
     );
     expect(savedUser).toBeDefined();
     expect(savedUser?.emailVerifiedAt).toBeNull();
+    // Orphaned token created for the failed email should be deleted
+    const userTokens = Array.from(tokensStore.values()).filter(
+      (t) => t.userId === savedUser?.id,
+    );
+    expect(userTokens).toHaveLength(0);
+  });
+
+  it("preserves old token and releases email rate limits on resend-verification 502, then invalidates old token on retry success", async () => {
+    const regRes = await registerPost(
+      new Request("http://localhost:3000/api/auth/register", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-forwarded-for": "10.10.10.1",
+        },
+        body: JSON.stringify({
+          email: "rollback@gmail.com",
+          password: "Password123!",
+          confirmPassword: "Password123!",
+        }),
+      }),
+    );
+    expect(regRes.status).toBe(201);
+    const originalTokenRow = Array.from(tokensStore.values())[0];
+    expect(originalTokenRow?.usedAt).toBeNull();
+
+    // First resend fails with 502
+    mockSendVerificationEmail.mockRejectedValueOnce(
+      Object.assign(new Error("OAuth expired"), { code: "OAUTH_INVALID_GRANT" }),
+    );
+    const failResend = await resendVerificationPost(
+      new Request("http://localhost:3000/api/auth/resend-verification", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-forwarded-for": "10.10.10.1",
+        },
+        body: JSON.stringify({ email: "rollback@gmail.com" }),
+      }),
+    );
+    expect(failResend.status).toBe(502);
+    const failBody = (await failResend.json()) as {
+      code?: string;
+      mailErrorCode?: string;
+    };
+    expect(failBody.code).toBe("EMAIL_SEND_FAILED");
+    expect(failBody.mailErrorCode).toBe("OAUTH_INVALID_GRANT");
+
+    // Old token is still active and failed new token was removed
+    expect(tokensStore.size).toBe(1);
+    expect(tokensStore.get(originalTokenRow.id)?.usedAt).toBeNull();
+    // IP limit is kept while email cooldown/hourly were released
+    expect(
+      Array.from(rateLimitsStore.keys()).some((k) =>
+        k.startsWith("resend:ip15m:"),
+      ),
+    ).toBe(true);
+    expect(
+      Array.from(rateLimitsStore.keys()).some((k) =>
+        k.startsWith("resend:cooldown:"),
+      ),
+    ).toBe(false);
+    expect(
+      Array.from(rateLimitsStore.keys()).some((k) =>
+        k.startsWith("resend:hourly:"),
+      ),
+    ).toBe(false);
+
+    // Immediate retry succeeds (not blocked by 429) and invalidates the old token
+    const okResend = await resendVerificationPost(
+      new Request("http://localhost:3000/api/auth/resend-verification", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-forwarded-for": "10.10.10.1",
+        },
+        body: JSON.stringify({ email: "rollback@gmail.com" }),
+      }),
+    );
+    expect(okResend.status).toBe(200);
+    expect(tokensStore.size).toBe(2);
+    expect(tokensStore.get(originalTokenRow.id)?.usedAt).not.toBeNull();
+    const newestToken = Array.from(tokensStore.values()).find(
+      (t) => t.id !== originalTokenRow.id,
+    );
+    expect(newestToken?.usedAt).toBeNull();
+  });
+
+  it("preserves old token and releases email rate limits on forgot-password 502", async () => {
+    const userHash = await hashPassword("Password123!");
+    usersStore.set("u-forgot", {
+      id: "u-forgot",
+      username: "forgot@gmail.com",
+      email: "forgot@gmail.com",
+      canonicalEmail: "forgot@gmail.com",
+      passwordHash: userHash,
+      role: "USER",
+      emailVerifiedAt: new Date(),
+      tokenVersion: 0,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+    tokensStore.set("tok-old-reset", {
+      id: "tok-old-reset",
+      userId: "u-forgot",
+      type: "PASSWORD_RESET",
+      tokenHash: "existing-hash",
+      expiresAt: new Date(Date.now() + 30 * 60 * 1000),
+      usedAt: null,
+      createdAt: new Date(),
+    });
+
+    mockSendPasswordResetEmail.mockRejectedValueOnce(new Error("Gmail down"));
+    const failRes = await forgotPasswordPost(
+      new Request("http://localhost:3000/api/auth/forgot-password", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-forwarded-for": "11.11.11.1",
+        },
+        body: JSON.stringify({ email: "forgot@gmail.com" }),
+      }),
+    );
+
+    expect(failRes.status).toBe(502);
+    expect(tokensStore.size).toBe(1);
+    expect(tokensStore.get("tok-old-reset")?.usedAt).toBeNull();
+    expect(
+      Array.from(rateLimitsStore.keys()).some((k) =>
+        k.startsWith("forgot:ip15m:"),
+      ),
+    ).toBe(true);
+    expect(
+      Array.from(rateLimitsStore.keys()).some((k) =>
+        k.startsWith("forgot:cooldown:"),
+      ),
+    ).toBe(false);
+    expect(
+      Array.from(rateLimitsStore.keys()).some((k) =>
+        k.startsWith("forgot:hourly:"),
+      ),
+    ).toBe(false);
   });
 });

@@ -15,6 +15,8 @@ import {
 } from "@/lib/email-policy";
 import { TurnstileWidget } from "./TurnstileWidget";
 
+const FORGOT_TIMEOUT_MS = 20_000;
+
 export interface ForgotPasswordFormProps {
   turnstileSiteKey?: string;
 }
@@ -41,7 +43,20 @@ export function ForgotPasswordForm({
       return;
     }
 
+    if (Boolean(turnstileSiteKey?.trim()) && !turnstileToken) {
+      setError(
+        "Vui lòng hoàn thành xác minh chống bot (Cloudflare Turnstile) trước khi gửi yêu cầu.",
+      );
+      return;
+    }
+
     setIsSubmitting(true);
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(
+      () => controller.abort(),
+      FORGOT_TIMEOUT_MS,
+    );
+
     try {
       const response = await fetch("/api/auth/forgot-password", {
         method: "POST",
@@ -51,6 +66,7 @@ export function ForgotPasswordForm({
           turnstileToken,
           website,
         }),
+        signal: controller.signal,
       });
 
       const data = (await response.json().catch(() => null)) as {
@@ -71,9 +87,16 @@ export function ForgotPasswordForm({
         data?.message ??
           "Nếu email đã đăng ký và xác thực trong hệ thống, liên kết đặt lại mật khẩu đã được gửi.",
       );
-    } catch {
-      setError("Không thể kết nối máy chủ. Vui lòng thử lại.");
+    } catch (err) {
+      if (err instanceof Error && err.name === "AbortError") {
+        setError(
+          "Yêu cầu đặt lại mật khẩu quá thời gian chờ. Vui lòng thử lại sau ít phút.",
+        );
+      } else {
+        setError("Không thể kết nối máy chủ. Vui lòng thử lại.");
+      }
     } finally {
+      window.clearTimeout(timeoutId);
       setIsSubmitting(false);
     }
   };

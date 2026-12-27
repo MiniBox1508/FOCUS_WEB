@@ -34,11 +34,16 @@ describe("Deployment, documentation, and gitignore configuration", () => {
     expect(content).toContain("fromDatabase:");
     expect(content).toContain("property: connectionString");
 
-    // Auth, email, and anti-bot environment keys declared without hardcoded secrets
+    // Auth, email (Gmail REST API + SMTP), and anti-bot environment keys declared without hardcoded secrets
     expect(content).toContain("key: AUTH_JWT_SECRET");
     expect(content).toContain("key: ADMIN_USERNAME");
     expect(content).toContain("key: ADMIN_PASSWORD");
-    expect(content).toContain("key: RESEND_API_KEY");
+    expect(content).toContain("key: GMAIL_CLIENT_ID");
+    expect(content).toContain("key: GMAIL_CLIENT_SECRET");
+    expect(content).toContain("key: GMAIL_REFRESH_TOKEN");
+    expect(content).toContain("key: GMAIL_FROM");
+    expect(content).not.toContain("RESEND_API_KEY");
+    expect(content).not.toContain("RESEND_FROM");
     expect(content).toContain("key: SMTP_PASS");
     expect(content).toContain("key: TURNSTILE_SECRET_KEY");
   });
@@ -72,7 +77,12 @@ describe("Deployment, documentation, and gitignore configuration", () => {
     expect(envExample).toContain("AUTH_JWT_SECRET=");
     expect(envExample).toContain("ADMIN_USERNAME=");
     expect(envExample).toContain('ADMIN_PASSWORD=""');
-    expect(envExample).toContain('RESEND_API_KEY=""');
+    expect(envExample).toContain('GMAIL_CLIENT_ID=""');
+    expect(envExample).toContain('GMAIL_CLIENT_SECRET=""');
+    expect(envExample).toContain('GMAIL_REFRESH_TOKEN=""');
+    expect(envExample).toContain('GMAIL_FROM=""');
+    expect(envExample).not.toContain("RESEND_API_KEY");
+    expect(envExample).not.toContain("RESEND_FROM");
     expect(envExample).toContain('SMTP_PASS=""');
     expect(envExample).toContain('TURNSTILE_SECRET_KEY=""');
   });

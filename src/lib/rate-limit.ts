@@ -114,3 +114,26 @@ export async function consumeRateLimit(
     retryAfterSec: 0,
   };
 }
+
+export async function releaseRateLimit(key: string): Promise<void> {
+  try {
+    const existing = await prisma.authRateLimit.findUnique({
+      where: { key },
+    });
+    if (!existing) {
+      return;
+    }
+
+    if (existing.count <= 1) {
+      await prisma.authRateLimit.delete({ where: { key } });
+      return;
+    }
+
+    await prisma.authRateLimit.update({
+      where: { key },
+      data: { count: existing.count - 1 },
+    });
+  } catch {
+    // Ignore concurrent delete or race condition during rollback
+  }
+}

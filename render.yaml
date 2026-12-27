@@ -29,9 +29,13 @@ services:
         value: imnothung
       - key: ADMIN_PASSWORD
         sync: false
-      - key: RESEND_API_KEY
+      - key: GMAIL_CLIENT_ID
         sync: false
-      - key: RESEND_FROM
+      - key: GMAIL_CLIENT_SECRET
+        sync: false
+      - key: GMAIL_REFRESH_TOKEN
+        sync: false
+      - key: GMAIL_FROM
         sync: false
       - key: SMTP_ENABLED
         value: "false"

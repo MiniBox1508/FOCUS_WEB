@@ -11,7 +11,7 @@ import {
   verifyTurnstileToken,
 } from "@/lib/bot-protection";
 import { normalizeAndValidateEmail } from "@/lib/email-policy";
-import { sendVerificationEmail } from "@/lib/mailer";
+import { getMailErrorCode, sendVerificationEmail } from "@/lib/mailer";
 import { hashPassword, validatePasswordStrength } from "@/lib/password";
 import { prisma } from "@/lib/prisma";
 import {
@@ -189,13 +189,14 @@ export async function POST(request: Request) {
     },
   });
 
-  await prisma.authToken.create({
+  const createdToken = await prisma.authToken.create({
     data: {
       userId: createdUser.id,
       type: "EMAIL_VERIFY",
       tokenHash,
       expiresAt,
     },
+    select: { id: true },
   });
 
   const baseUrl = getAppBaseUrl(request);
@@ -208,11 +209,15 @@ export async function POST(request: Request) {
     });
   } catch (error) {
     console.error("Failed to send verification email:", error);
+    await prisma.authToken
+      .delete({ where: { id: createdToken.id } })
+      .catch(() => {});
     return NextResponse.json(
       {
         error:
           "Tài khoản đã được tạo nhưng không thể gửi email xác thực lúc này. Vui lòng thử gửi lại sau.",
         code: "EMAIL_SEND_FAILED",
+        mailErrorCode: getMailErrorCode(error),
         email: emailCheck.email,
       },
       { status: 502 },
